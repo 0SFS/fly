@@ -58,11 +58,11 @@
   "@foss-earth/auth": "5f0c0d232faba1d44b858d4f282f7aae66074b46",
   "@foss-earth/dev": "a503ed30940079191e0b23a208c202c5fe681554",
   "@foss-earth/engine": "758f3b089fc0d8da1249e926983ee48e5c42fb7e",
-  "@foss-earth/gazetteer": "ea5b94d9cea55ef5ba7d52faf84304559d03dbb7",
+  "@foss-earth/gazetteer": "1bbd01bf86893ccf13191056c1bc4c6f794a6574",
   "@foss-earth/images": "c0a97a2d187e0af3bb9ba6aa26f180453308c1eb",
   "@foss-earth/preview-sheets": "0105456cf4e03cf2b526a503085b9f4e238a2dfc",
   "@foss-earth/rectangle-image": "ed68ff0736440d58f98eed2dd7274a5fd2874aed",
-  "@foss-earth/renderer": "f3724d6e01bb3adf98317f2a78b2e5a1aca31c0e",
+  "@foss-earth/renderer": "32e187c9e747a4bc27d589b006f6ccb774e91200",
   "@foss-earth/scenes": "14741e963ad0d405bdd06daf77cadd9306aeba67",
   "@foss-earth/sky": "0d8db62eddfdf488d3b95b5d71fa39d3d5aed8dc",
   "@foss-earth/sphere-cubemap": "e4a32a9b0a21bb83dbd772f1fa14f79bb5a20fc7",
@@ -74,6 +74,6 @@
   "@g-ai/3d-ui": "7c9fe794e6a67173ad647b263ccc25b9d3198b2c",
   "@g-ai/ui": "249aee35f23c85a60335b20248170c108093a84f",
   "@g-ai/versioning": "0866d02bc77df9cd0b6d3ee294eba66a70c129c3",
-  "foss-earth": "3da605aacf342cb747a7bba8f37946000e4e1a69",
+  "foss-earth": "d497d6ea25779b3bc936c9b600958b881d13e8a1",
   "jpeg-js": "3869e007d61d06532f374f4022daa9c6fd97a5a1"
 }
