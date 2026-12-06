@@ -1,13 +1,19 @@
+import { encodeIndex, encodeTile } from "@foss-earth/gazetteer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { airportQuery, createFlightLocationServices } from "./flightLocationServices";
 
 const signal = () => new AbortController().signal;
 const city = { place_id: 1, display_name: "Minneapolis, Minnesota", lat: "44.97", lon: "-93.26", addresstype: "city" };
-const elements = [
-  { type: "way", id: 1, center: { lat: 45, lon: -93 }, tags: { aeroway: "aerodrome", icao: "KMSP", iata: "MSP", name: "Minneapolis-Saint Paul" } },
-  { type: "way", id: 2, tags: { aeroway: "runway", ref: "35/17" }, geometry: [{ lat: 45, lon: -93 }, { lat: 45.02, lon: -93 }] },
-];
 const response = (value: unknown) => ({ ok: true, json: async () => value });
+const packed = (() => {
+  const airport = { code: "KMSP", name: "Minneapolis-Saint Paul", latDeg: 45, lonDeg: -93, elevationMeters: 256, runways: [
+    { id: "KMSP:35", label: "35", start: { latDeg: 45, lonDeg: -93 }, end: { latDeg: 45.02, lonDeg: -93 }, headingDeg: 0, lengthMeters: 2224, elevationMeters: 256 },
+    { id: "KMSP:17", label: "17", start: { latDeg: 45.02, lonDeg: -93 }, end: { latDeg: 45, lonDeg: -93 }, headingDeg: 180, lengthMeters: 2224, elevationMeters: 256 },
+  ] };
+  const place = { code: "KMSP", z: 1, x: 0, y: 0, latDeg: 45, lonDeg: -93, elevationMeters: 256 };
+  return { index: encodeIndex([place, { ...place, code: "MSP" }]), tile: encodeTile(1, 0, 0, [airport]) };
+})();
+const bytes = (value: Uint8Array) => ({ ok: true, arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) });
 const noSettings = { get: () => undefined, has: () => false } as never;
 let stored: Map<string, string>;
 
@@ -34,9 +40,10 @@ it("reads a trailing departure or arrival as the airport position", () => {
 });
 
 it("restores geocoding, nearby airports, runways and elevation without network requests", async () => {
-  const fetcher = vi.fn(async (url: string) => response(url.includes("nominatim") ? [city]
-    : url.includes("nearby") ? { data: [{ code: "KMSP", iata: "MSP", name: "Minneapolis-Saint Paul", latitude: 45, longitude: -93, type: "large_airport" }] }
-      : url.includes("overpass") ? { elements } : { data: { elevation: 256 } }));
+  const fetcher = vi.fn(async (url: string) => url.endsWith("airports.idx") ? bytes(packed.index)
+    : url.endsWith(".bin") ? bytes(packed.tile)
+    : response(url.includes("nominatim") ? [city]
+      : { data: [{ code: "KMSP", iata: "MSP", name: "Minneapolis-Saint Paul", latitude: 45, longitude: -93, type: "large_airport" }] }));
   const first = services(fetcher);
   const locations = await first.searchLocations("Minneapolis departure", signal());
   const airports = await locations[0].loadChildren!(signal());

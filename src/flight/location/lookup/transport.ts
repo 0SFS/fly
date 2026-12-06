@@ -6,7 +6,7 @@ import type { SearchTuning } from "./searchTuning";
 
 export interface LocationLookupTimers { setTimeout(callback: () => void, delayMs: number): unknown; clearTimeout(handle: unknown): void }
 export interface LocationLookupTransportPorts {
-  fetch(url: string, options: { signal: AbortSignal }): Promise<{ ok: boolean; status?: number; json(): Promise<unknown> }>;
+  fetch(url: string, options: { signal: AbortSignal }): Promise<{ ok: boolean; status?: number; json(): Promise<unknown>; arrayBuffer(): Promise<ArrayBuffer> }>;
   createAbortController(): AbortController;
   combineSignals(signals: readonly AbortSignal[]): { signal: AbortSignal; dispose(): void };
   timeoutError(): unknown;
@@ -53,6 +53,29 @@ export function createLocationLookupTransport(ports: LocationLookupTransportPort
         const response = await ports.fetch(url, { signal: combined.signal });
         if (!response.ok) throw new Error(`${label} lookup failed (${response.status}). Try again.`);
         value = await response.json();
+        combined.signal.throwIfAborted();
+      } catch (error) { failures.push(error); }
+      finally {
+        if (timerOwned) try { ports.timers.clearTimeout(timer); } catch (error) { failures.push(error); }
+        if (combined) try { combined.dispose(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Location lookup transport and cleanup failed.");
+      return value;
+    },
+    async bytes(url: string, signal: AbortSignal, label: "Location" | "Airport"): Promise<Uint8Array> {
+      signal.throwIfAborted();
+      const timeout = ports.createAbortController();
+      let timer: unknown, timerOwned = false;
+      let combined: ReturnType<LocationLookupTransportPorts["combineSignals"]> | undefined;
+      const failures: unknown[] = []; let value = new Uint8Array();
+      try {
+        timer = ports.timers.setTimeout(() => timeout.abort(ports.timeoutError()), ports.tuning().timeoutMs); timerOwned = true;
+        combined = ports.combineSignals([signal, timeout.signal]);
+        combined.signal.throwIfAborted();
+        const response = await ports.fetch(url, { signal: combined.signal });
+        if (!response.ok) throw new Error(`${label} lookup failed (${response.status}). Try again.`);
+        value = new Uint8Array(await response.arrayBuffer());
         combined.signal.throwIfAborted();
       } catch (error) { failures.push(error); }
       finally {

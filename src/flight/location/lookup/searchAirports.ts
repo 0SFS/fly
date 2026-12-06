@@ -2,10 +2,14 @@
 // `@foss-earth/engine/location-provider` entry). No compat route exports it, and
 // the Location tab's built-in lookup takes no flight contributions, so the flight
 // composes its own copy. Replace with the import once FOSS Earth exports it.
+import { decodeIndex, decodeTile, lookupCode, type IndexEntry } from "@foss-earth/gazetteer";
 import type { Airport, AirportPoint, AirportRunway } from "../airportTypes";
 import { bearing, distance } from "../airportGeometry";
 import type { LocationLookupCache } from "./lookupCache";
 import type { LocationLookupTransport } from "./transport";
+
+/** Packed runway catalogue. One index fetch, then one tile. */
+export const GAZETTEER_DATA_URL = "https://foss-earth.github.io/gazetteer-data/v1";
 export interface AirportLookupPorts { cache: LocationLookupCache; transport: LocationLookupTransport; copyAirports(airports: readonly Airport[]): Airport[] }
 import { isAirport } from "../validateAirport";
 
@@ -20,14 +24,6 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 function validLookup(value: unknown): value is AirportLookup {
   return record(value) && Array.isArray(value.airports) && value.airports.every(isAirport)
     && Array.isArray(value.aliases) && value.aliases.every(code => typeof code === "string" && /^[A-Z0-9]{3,4}$/.test(code));
-}
-function validElements(value: unknown): value is Element[] {
-  const coordinates = (p: unknown) => record(p) && typeof p.lat === "number" && typeof p.lon === "number";
-  return Array.isArray(value) && value.every(element => record(element) && typeof element.type === "string"
-    && typeof element.id === "number" && (element.tags === undefined || (record(element.tags)
-      && Object.values(element.tags).every(tag => typeof tag === "string")))
-    && (element.center === undefined || coordinates(element.center))
-    && (element.geometry === undefined || (Array.isArray(element.geometry) && element.geometry.every(coordinates))));
 }
 const lookupKey = (code: string) => `airport-runways:${code}`;
 const point = (p: { lat: number; lon: number }): AirportPoint => ({ latDeg: p.lat, lonDeg: p.lon });
@@ -93,24 +89,33 @@ export function parseAirports(elements: Element[], code: string): Airport[] {
   return airports;
 }
 
-/** On-demand, keyless browser lookup. No airport dataset is shipped with the app. */
+/** On-demand runway thresholds from the static catalogue. No airport dataset is shipped with the app. */
 export function createAirportLookup(ports: AirportLookupPorts) {
 const { cachedLookup, aliasLookup } = ports.cache;
 const getJson = (url: string, signal: AbortSignal) => ports.transport.json(url, signal, "Airport");
+let indexPromise: Promise<IndexEntry[]> | undefined;
+function catalogueIndex(): Promise<IndexEntry[]> {
+  if (indexPromise) return indexPromise;
+  const lifetime = new AbortController();
+  indexPromise = ports.transport.bytes(`${GAZETTEER_DATA_URL}/airports.idx`, lifetime.signal, "Airport")
+    .then(decodeIndex)
+    .catch(error => { indexPromise = undefined; throw error; });
+  return indexPromise;
+}
 async function searchAirports(rawCode: string, signal: AbortSignal): Promise<Airport[]> {
   const code = rawCode.trim().toUpperCase();
   if (!/^[A-Z0-9]{3,4}$/.test(code)) throw new Error("Enter a 3-letter IATA or 4-character ICAO airport code.");
   const lookup = await cachedLookup(lookupKey(code), signal, validLookup, async lookupSignal => {
-    const key = code.length === 3 ? "iata" : "icao";
-    const query = `[out:json][timeout:15];nwr["aeroway"="aerodrome"]["${key}"="${code}"];out center tags;way(around:5000)["aeroway"="runway"];out geom;`;
-    const payload = await getJson(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`, lookupSignal);
-    if (!record(payload) || payload.remark || !validElements(payload.elements)) throw new Error("Airport lookup is temporarily unavailable. Try again.");
-    const airports = parseAirports(payload.elements, code);
-    const aliases = airports.length === 1 ? payload.elements.filter(element => element.tags?.aeroway === "aerodrome"
-      && [element.tags.icao, element.tags.iata].some(value => value?.toUpperCase() === code))
-      .flatMap(element => [element.tags?.icao, element.tags?.iata])
-      .filter((alias): alias is string => typeof alias === "string" && /^[a-z0-9]{3,4}$/i.test(alias)).map(alias => alias.toUpperCase()) : [];
-    return { airports, aliases };
+    const index = await catalogueIndex();
+    lookupSignal.throwIfAborted();
+    const hit = lookupCode(index, code);
+    if (!hit) return { airports: [], aliases: [] };
+    const tile = decodeTile(await ports.transport.bytes(`${GAZETTEER_DATA_URL}/tiles/${hit.z}/${hit.x}/${hit.y}.bin`, lookupSignal, "Airport"));
+    const airport = tile.airports.find(item => item.latDeg === hit.latDeg && item.lonDeg === hit.lonDeg);
+    if (!airport) throw new Error("Airport lookup is temporarily unavailable. Try again.");
+    const aliases = index.filter(entry => entry.z === hit.z && entry.x === hit.x && entry.y === hit.y
+      && entry.latDeg === hit.latDeg && entry.lonDeg === hit.lonDeg).map(entry => entry.code);
+    return { airports: [airport], aliases };
   });
   aliasLookup(lookupKey(code), lookup.aliases.map(lookupKey));
   // Enrichment has its own cached answer: a transient elevation failure can retry

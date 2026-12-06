@@ -69,7 +69,7 @@ export function createAirportLocationContribution(): LocationPanelContribution {
           context.setHostData(airportMode === "arrival" ? { airportMode } : undefined);
           context.setMessage("");
         }}>Coordinates</button>
-        <p>Airport data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a href="https://freeairportdb.com" target="_blank" rel="noreferrer">FreeAirportDB</a></p>
+        <p>Runways: <a href="https://ourairports.com/data/" target="_blank" rel="noreferrer">OurAirports</a> · <a href="https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/" target="_blank" rel="noreferrer">FAA NASR</a>. Nearby: <a href="https://freeairportdb.com" target="_blank" rel="noreferrer">FreeAirportDB</a></p>
       </div>;
     },
     hideCoordinates: value => !!flightLocationHostData(value)?.airport,

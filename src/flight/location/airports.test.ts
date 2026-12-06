@@ -1,5 +1,6 @@
+import { encodeIndex, encodeTile } from "@foss-earth/gazetteer";
 import { describe, expect, it, vi } from "vitest";
-import { parseAirports } from "./lookup/searchAirports";
+import { GAZETTEER_DATA_URL, parseAirports } from "./lookup/searchAirports";
 import { airportSpawn, distance } from "./airportGeometry";
 import { createFlightLocationServices } from "./flightLocationServices";
 
@@ -42,14 +43,24 @@ describe("airport positions", () => {
     expect(() => airportSpawn({ ...runway, elevationMeters: undefined }, "departure")).toThrow("elevation");
   });
   it("fetches only the requested airport and reuses its cached result", async () => {
-    const fetcher = vi.fn(async (url: string) => { void url; return { ok: true, json: async () => ({ elements }) }; });
+    const airport = { code: "KTST", name: "Test Airport", latDeg: 45, lonDeg: -93, elevationMeters: 300, runways: [
+      { id: "KTST:09", label: "09", start: { latDeg: 45, lonDeg: -93.01 }, end: { latDeg: 45, lonDeg: -92.99 }, headingDeg: 90, lengthMeters: 1500, elevationMeters: 300 },
+    ] };
+    const index = encodeIndex([{ code: "KTST", z: 1, x: 0, y: 0, latDeg: 45, lonDeg: -93, elevationMeters: 300 }]);
+    const tile = encodeTile(1, 0, 0, [airport]);
+    const body = (bytes: Uint8Array) => ({ ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+    const fetcher = vi.fn(async (url: string) => body(url.endsWith("airports.idx") ? index : tile));
     const searchAirports = airportLookup(fetcher);
     const signal = new AbortController().signal;
     const airports = await searchAirports("ktst", signal);
     expect(airports[0].code).toBe("KTST");
-    expect(decodeURIComponent(fetcher.mock.calls[0][0])).toContain('["icao"="KTST"]');
+    expect(airports[0].runways[0].label).toBe("09");
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual([
+      `${GAZETTEER_DATA_URL}/airports.idx`,
+      `${GAZETTEER_DATA_URL}/tiles/1/0/0.bin`,
+    ]);
     await searchAirports("KTST", signal);
-    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it("rejects invalid queries without network requests and propagates cancellation", async () => {
     const fetcher = vi.fn();
@@ -59,8 +70,8 @@ describe("airport positions", () => {
     await expect(searchAirports("KTST", controller.signal)).rejects.toThrow();
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("rejects Overpass partial responses instead of caching incomplete runway data", async () => {
-    const searchAirports = airportLookup(async () => ({ ok: true, json: async () => ({ remark: "timeout", elements: [] }) }));
-    await expect(searchAirports("KERR", new AbortController().signal)).rejects.toThrow("temporarily unavailable");
+  it("rejects a failed catalogue response instead of caching incomplete runway data", async () => {
+    const searchAirports = airportLookup(async () => ({ ok: false, status: 502, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) }));
+    await expect(searchAirports("KERR", new AbortController().signal)).rejects.toThrow("failed (502)");
   });
 });

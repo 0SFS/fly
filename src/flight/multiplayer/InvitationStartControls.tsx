@@ -51,7 +51,7 @@ export function InvitationStartControls(props: InvitationStartControlsProps) {
           searchProvider={props.searchProvider as Parameters<typeof LocationPanel>[0]["searchProvider"]}
           draft={draft} contribution={contribution} hostDataCodec={flightLocationCodec}
           createAbortController={() => new AbortController()}
-          searchAttribution={<span>Places: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>; airports: <a href="https://www.freeairportdb.com/" target="_blank" rel="noreferrer">FreeAirportDB</a></span>} />
+          searchAttribution={<span>Places: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>; runways: <a href="https://ourairports.com/data/" target="_blank" rel="noreferrer">OurAirports</a> and <a href="https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/" target="_blank" rel="noreferrer">FAA NASR</a>; nearby: <a href="https://www.freeairportdb.com/" target="_blank" rel="noreferrer">FreeAirportDB</a></span>} />
       </>}
     </div>
   </div>;
