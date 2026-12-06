@@ -29,8 +29,8 @@ const appMocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("@foss-earth/ui/browser", async importOriginal => ({
-  ...await importOriginal<typeof import("@foss-earth/ui/browser")>(),
+vi.mock("@g-ai/3d-ui/browser", async importOriginal => ({
+  ...await importOriginal<typeof import("@g-ai/3d-ui/browser")>(),
   markBrowserAppReady: appMocks.markReady,
   reportBrowserAppFailure: appMocks.reportFailure,
   isBrowserRecoveryPage: appMocks.isRecoveryPage,

@@ -1,7 +1,8 @@
 import {
-  appendHostSections, checkChoice, createBrowserClipboard, createChoiceGroup, createChoiceNote,
+  appendHostSections, checkChoice, createChoiceGroup, createChoiceNote,
   createDial, createHelpTooltip, createIconButton, createParameterControl, createParameterSection, createSectionsElement, createTrack, wrapTurn,
-} from "@foss-earth/ui/browser";
+} from "@g-ai/ui";
+import { createBrowserClipboard } from "@g-ai/3d-ui/browser";
 import type { RendererPanelUiPort } from "@foss-earth/renderer/panel";
 import type { SettingsRegistry, SettingsStorage } from "foss-earth/settings";
 

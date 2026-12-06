@@ -1,4 +1,4 @@
-import { createHelpTooltip } from "@foss-earth/ui/browser";
+import { createHelpTooltip } from "@g-ai/ui";
 import type { SettingsRegistry } from "foss-earth/settings";
 import { createShareLink } from "./createShareLink";
 import { captureSharedFlight, describeSharedFlight, sharedFlightUrl, type FlightShareSource } from "./flightShare";

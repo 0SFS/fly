@@ -1,5 +1,5 @@
 const SITE_URL = "https://0sfs.github.io/";
-/** The files the boot terminal fetches at once, in its graph in the built page (@foss-earth/ui's bootTerminal). */
+/** The files the boot terminal fetches at once, in its graph in the built page (@g-ai/3d-ui's bootTerminal). */
 const BOOT_PRELOAD = /,"preload":\[[^\]]*\]/;
 
 const TITLES = { fly: "Fly — 0SFS", rc: "0SFS RC — Phone Controller", replay: "Flight replay — 0SFS" };

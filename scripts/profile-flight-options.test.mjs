@@ -5,11 +5,22 @@ import path from "node:path";
 import { assertFlightProfilePath, flightGoogleKey, flightProfileOptions, redactFlightProfile } from "./profile-flight-options.mjs";
 
 test("routes default to headed 180s; ordinary profiles keep existing defaults", () => {
-  assert.deepEqual(flightProfileOptions([]), { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600 });
-  assert.deepEqual(flightProfileOptions(["--route=low"]), { route: "low", headed: true, seconds: 180, settleSeconds: 0, timeoutSeconds: 600 });
+  const attribution = { cpuThrottle: 1, traceFrames: 0, glCounts: false, timeline: false };
+  assert.deepEqual(flightProfileOptions([]), { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600, ...attribution });
+  assert.deepEqual(flightProfileOptions(["--route=low"]), { route: "low", headed: true, seconds: 180, settleSeconds: 0, timeoutSeconds: 600, ...attribution });
   assert.equal(flightProfileOptions(["--route=cruise", "--headless"]).headed, false);
   assert.deepEqual(flightProfileOptions(["--build-only"]), flightProfileOptions([]));
   for (const args of [["--route=bad"], ["--seconds=NaN"], ["--timeout=0"], ["--headed", "--headless"], ["--route=low", "--seconds=10"], ["--build-only", "--no-build"]]) {
+    assert.throws(() => flightProfileOptions(args));
+  }
+});
+
+test("attribution options: throttle, per-frame trace, GL call counts and a DevTools timeline", () => {
+  assert.deepEqual(flightProfileOptions(["--cpu-throttle=4", "--trace-frames=1200", "--gl-counts", "--timeline"]),
+    { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600, cpuThrottle: 4, traceFrames: 1200, glCounts: true, timeline: true });
+  assert.equal(flightProfileOptions(["--route=low", "--trace-frames=600"]).traceFrames, 600);
+  for (const args of [["--cpu-throttle=0.5"], ["--cpu-throttle=NaN"], ["--trace-frames=-1"], ["--trace-frames=1.5"],
+    ["--route=low", "--gl-counts"], ["--route=cruise", "--timeline"]]) {
     assert.throws(() => flightProfileOptions(args));
   }
 });

@@ -321,3 +321,47 @@ describe("the loop and the native model share one step", () => {
       .toThrow("Unsupported physics rate");
   });
 });
+
+describe("step tokens, generation changes, and UI snapshot separation on fixedStepLoop", () => {
+  it("passes monotonically increasing step tokens to onStep and bumps generation on reset and fault", () => {
+    const { sdk, run } = steppingSdk(DEFAULT_PHYSICS_HZ);
+    const seenTokens: { generation: number; step: number; simTimeSec: number }[] = [];
+    const discontinuities: string[] = [];
+    const loop = createFixedStepPhysicsLoop(
+      sdk,
+      (_state, _dt, token) => { seenTokens.push({ generation: token.generation, step: token.step, simTimeSec: token.simTimeSec }); },
+      { physicsHz: DEFAULT_PHYSICS_HZ },
+    );
+    loop.onDiscontinuity(event => discontinuities.push(`${event.cause}:${event.previousGeneration}->${event.generation}`));
+
+    loop.update(DEFAULT_DT * 2.25, () => true);
+    expect(seenTokens).toEqual([
+      { generation: 1, step: 1, simTimeSec: DEFAULT_DT },
+      { generation: 1, step: 2, simTimeSec: DEFAULT_DT * 2 },
+    ]);
+
+    // Reading UI snapshots never calls sdk.run or onStep.
+    const runsBeforeSnapshot = run.mock.calls.length;
+    const snap = loop.getUiSnapshot();
+    expect(snap.token.generation).toBe(1);
+    expect(snap.token.step).toBe(2);
+    expect(snap.interpolationAlpha).toBeCloseTo(0.25, 12);
+    expect(run.mock.calls.length).toBe(runsBeforeSnapshot);
+    expect(seenTokens).toHaveLength(2);
+
+    // Reset increments generation and restarts step/simTimeSec at 0.
+    loop.reset();
+    expect(loop.getToken()).toMatchObject({ generation: 2, step: 0, simTimeSec: 0 });
+    expect(loop.getUiSnapshot().interpolationAlpha).toBe(0);
+
+    // Fault bumps generation and keeps last valid state on the UI snapshot.
+    const validLatBeforeFault = loop.getUiSnapshot().state.latDeg;
+    run.mockImplementationOnce(() => false);
+    loop.update(DEFAULT_DT, () => true);
+    expect(loop.getFault()).toMatch(/Physics stopped/);
+    expect(loop.getToken().generation).toBe(3);
+    expect(loop.getUiSnapshot().state.latDeg).toBe(validLatBeforeFault);
+    expect(seenTokens).toHaveLength(2);
+    expect(discontinuities).toEqual(["reset:1->2", "fault-after-step:2->3"]);
+  });
+});

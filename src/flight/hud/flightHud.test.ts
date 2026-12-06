@@ -803,9 +803,8 @@ describe("drone instrument joysticks", () => {
     } finally { t.hud.destroy(); }
   });
 
-  it("supports keyboard climb/descent and yaw without opening engine details", () => {
-    const onEngineDetails = vi.fn();
-    const t = drone({ onEngineDetails });
+  it("supports keyboard climb and yaw, with no Engines label on the propeller stick", () => {
+    const t = drone();
     try {
       t.engine.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
       t.engine.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
@@ -815,12 +814,8 @@ describe("drone instrument joysticks", () => {
       t.engine.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowLeft" }));
       expect(t.climb).toHaveBeenLastCalledWith(-0);
       expect(t.yaw).toHaveBeenLastCalledWith(0);
-      t.engine.click();
-      expect(onEngineDetails).not.toHaveBeenCalled();
-      const details = t.host.querySelector<HTMLButtonElement>('[data-control="engine-details"]')!;
-      expect(t.engine.contains(details)).toBe(false);
-      details.click();
-      expect(onEngineDetails).toHaveBeenCalledOnce();
+      expect(t.host.querySelector('[data-control="engine-details"]')).toBeNull();
+      expect(t.host.textContent).not.toContain("Engines");
     } finally { t.hud.destroy(); }
   });
 

@@ -104,6 +104,12 @@ export interface DroneController {
   step(sdk: JSBSimSdk, command: DroneStickCommand, dt: number, terrainMeters: number | null): DroneControllerStep;
   gimbalDeg(): number;
   reset(): void;
+  /**
+   * A repeatable hover after a placement: the next accepted sample arms an
+   * airborne aircraft and anchors its position and height there, even while
+   * it still moves. The gimbal levels and the rotors restart at hover speed.
+   */
+  resetHover(): void;
   dispose(): void;
 }
 
@@ -117,6 +123,7 @@ export function createDroneController(profile: DroneProfile): DroneController {
   let model: DroneFlightModel | null = null;
   let boundSdk: JSBSimSdk | null = null;
   let touchdownAglM = 0;
+  let hoverPending = false;
   const stopped: DroneFlightTelemetry = {
     acoustic: { valid: false, armed: false, simTimeS: 0, airDensityKgM3: 0, airVelocityBodyMps: [0, 0, 0],
       rotors: profile.rotors.map(() => ({ rpm: 0, thrustN: 0, shaftTorqueNm: 0, inducedVelocityMps: 0, vrs: 0, valid: false })) },
@@ -126,7 +133,8 @@ export function createDroneController(profile: DroneProfile): DroneController {
   function result(): DroneControllerStep { return { ...(model?.telemetry() ?? stopped), psi, gimbalDeg: gimbal, armed: armed ?? false }; }
   return {
     gimbalDeg: () => gimbal,
-    reset() { clear(); complained = false; model?.reset(); },
+    reset() { clear(); complained = false; hoverPending = false; model?.reset(); },
+    resetHover() { clear(); complained = false; hoverPending = true; model?.reset(); },
     step(sdk, command, dt, terrainMeters) {
       if (!Number.isFinite(dt) || Math.abs(dt - PHYSICS_DT) > 1e-9) {
         if (!complained) {
@@ -148,6 +156,11 @@ export function createDroneController(profile: DroneProfile): DroneController {
       if (!sample) return result();
       if (sample.reset) clear();
       psi = sample.psi;
+      if (hoverPending) {
+        hoverPending = false;
+        armed = !sample.onGround;
+        hold = { lat: sample.latDeg, lon: sample.lonDeg, alt: sample.altM };
+      }
       armed ??= !sample.onGround;
       const vertical = dead(command.vertical, profile.deadzone);
       if (sample.onGround && vertical > 0.5) armed = true;
@@ -167,6 +180,6 @@ export function createDroneController(profile: DroneProfile): DroneController {
       model.step(plan.flight, armed);
       return result();
     },
-    dispose() { model?.dispose(); model = null; boundSdk = null; clear(); },
+    dispose() { model?.dispose(); model = null; boundSdk = null; hoverPending = false; clear(); },
   };
 }

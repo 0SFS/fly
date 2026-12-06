@@ -227,20 +227,19 @@ arrangement, the rules this script enforces and why, and the layout traps alread
 
 ## The FOSS Earth dependency
 
-`package.json` declares FOSS Earth's app as a local file dependency, with two of its packages fly
-imports by name:
+`package.json` declares local file dependencies for FOSS Earth and the shared UI packages:
 
 ```json
 "foss-earth": "file:../../foss-earth/app",
 "@foss-earth/renderer": "file:../../foss-earth/renderer",
-"@foss-earth/ui": "file:../../foss-earth/ui"
+"@g-ai/3d-ui": "file:../../g-ai/3d-ui",
+"@g-ai/ui": "file:../../g-ai/ui"
 ```
 
-The lockfile links `node_modules/foss-earth` to that checkout. FOSS Earth provides the
-Babylon.js globe renderer, Google/raster map selection, application bar, and shared windowing and
-input UI. 0SFS owns the flight physics, aircraft rendering, controls, and instruments. Shared
-functionality is imported through FOSS Earth's public package exports; compatibility modules forward
-to that package.
+The lockfile links these dependencies to their checkouts. FOSS Earth provides the Babylon.js globe
+renderer, Google/raster map selection, and application bar. `@g-ai/3d-ui` provides windowing and
+diagnostics, and `@g-ai/ui` provides shared settings controls. 0SFS owns the flight physics,
+aircraft rendering, controls, and instruments.
 
 See [FOSS Earth relationship](foss-earth-relationship.md) for architectural background.
 

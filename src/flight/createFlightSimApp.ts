@@ -18,7 +18,8 @@ import { createTerrainOverlapNotice } from "./placement/createTerrainOverlapNoti
 import { captureSimulation, restoreSimulation } from "@0sfs/ground-contact/safeFlightState";
 import { createFlightUiHost } from "./earthUiHost";
 import { createBenchmarkRouteController, forceBenchmarkRouteSettings, requestedBenchmarkRoute, type BenchmarkRouteController } from "./benchmarkRoutes";
-import { attachResetButton, bootStep, browserReportDownloads, describeIsolation, createTestFeedbackPanel, failBoot } from "@foss-earth/ui/browser";
+import { attachResetButton } from "@g-ai/ui";
+import { bootStep, browserReportDownloads, describeIsolation, createTestFeedbackPanel, failBoot } from "@g-ai/3d-ui/browser";
 import { getAppSettings, TOOLBAR_ACTIVITY_OUTLINE_ID, TOOLBAR_EDIT_PRIORITIES_ID } from "foss-earth/settings";
 import { openAccountSession } from "foss-earth/account";
 import {
@@ -121,6 +122,8 @@ import {
 import { applyAircraftRig, readControlSurfaceState, readGearDownNorm, withGearDown, type ControlSurfaceState } from "@0sfs/aircraft/aircraftAnimation";
 import { createControlPositionReader } from "./controlPositions";
 import { createPropertySampler } from "./jsbsim/propertySampler";
+import { createCondensationVisuals, type CondensationVisualHandle } from "./condensation/createCondensationVisuals";
+import { createContrailFormationResult, evaluateContrailFormation } from "./condensation/condensationModel";
 import { createHudReadingSampler } from "./hud/hudReadingSampler";
 import { STEP_FLIGHT_PATHS, TRIM_FLIGHT_PATHS, stepFlightFrom, trimFlightFrom, type StepFlight, type TrimFlight } from "./physics/stepFlight";
 import { flightLog } from "@0sfs/logging/flightLog";
@@ -184,7 +187,8 @@ import {
   type AircraftModelState,
 } from "@0sfs/aircraft/createAircraftModel";
 import { createAircraftLights, type AircraftLightSettings, type AircraftLightsHandle } from "@0sfs/aircraft/createAircraftLights";
-import { applySlowDeviceSkyDefaults, offerViewpointSurfaceLighting } from "./settings/skyDefaults";
+import { applyAerialPerspectiveDefaults, applyFlightSkyDefaults, applySlowDeviceSkyDefaults, offerViewpointSurfaceLighting } from "./settings/skyDefaults";
+import { CLIMB_LIGHTING_PLAN_ID, mountClimbLightingTest, type ClimbLightingTestHandle } from "./testing/climbLightingTest";
 import { readFlightState } from "@0sfs/ground-contact/ecefBridge";
 import { EMPTY_FLIGHT_STATE, type FlightState } from "@0sfs/ground-contact/flightState";
 import { createFloatingOrigin, type FloatingOriginHandle } from "@0sfs/ground-contact/floatingOrigin";
@@ -266,6 +270,18 @@ import { createAircraftRest, enginesTurning, INELIGIBLE_FOR_REST, readAircraftMo
 import { groundContactUnits } from "@0sfs/ground-contact/groundContactClearance";
 import { maxCatchUpSteps, PHYSICS_RATE_PARAMETER_ID, physicsStepSeconds, readPhysicsHz } from "./physics/physicsRate";
 import { readPilotG } from "@0sfs/g-forces/gForce";
+import {
+  createJsbsimLocalAccelerationSampler,
+  type LocalAccelerationReading,
+} from "./jsbsim/localAccelerationSampler";
+import {
+  createF35BPitchControllerState,
+  resetF35BPitchControllerState,
+  stepF35BPitchController,
+  type F35BPitchControllerState,
+  type F35BPitchStepOutput,
+  type F35BPitchTelemetry,
+} from "@0sfs/controls/f35bPitchController";
 import { createFlightPilot, PILOT_PARAMETER_IDS, readFlightPilotSettings, type PilotTransition } from "./createFlightPilot";
 import { cameraAttitudeView } from "./hud/cameraAttitudeView";
 import { createFlightPathOverlay } from "./hud/flightPathOverlay";
@@ -309,7 +325,7 @@ import {
 import { importLegacyWorldDetail, navigatorDeviceHints } from "./worldDetail";
 import { appHref } from "@0sfs/rc/appRoute";
 import { engineTestStandBootstrapOptions, engineTestStandInitialState, isEngineTestStandRequested, makeEngineTestStandUrl } from "@0sfs/engines/engineTestStand";
-import { createBrowserDataPanel } from "@foss-earth/ui/browser";
+import { createBrowserDataPanel } from "@g-ai/3d-ui/browser";
 
 export interface FlightSimAppOptions {
   loadingScreen?: FlightLoadingScreen;
@@ -430,6 +446,9 @@ interface FlightSessionHandle extends FlightSimAppHandle {
   suspend(): FlightSessionState;
   finishSwitch(): void;
   report(): Promise<string>;
+  placeHover(hover: { latDeg: number; lonDeg: number; altM: number; headingDeg: number }): Promise<boolean>;
+  setPaused(paused: boolean): void;
+  isPaused(): boolean;
   destroy(preserveWorld?: boolean): void;
 }
 
@@ -656,11 +675,28 @@ export async function createFlightSimApp(
     if (ownsDiagnostics) diagnostics.destroy();
     throw error;
   }
+  let stopDroneSimBridge: (() => void) | null = null;
+  if (import.meta.env.DEV && typeof window !== "undefined") {
+    const bridgePath = (window as { __OSFS_DRONE_SIM_BRIDGE__?: string }).__OSFS_DRONE_SIM_BRIDGE__;
+    if (bridgePath) {
+      void import("./drone/droneSimBridgeClient").then(({ startDroneSimBridgeClient }) => {
+        if (destroyed) return;
+        stopDroneSimBridge = startDroneSimBridgeClient(bridgePath, {
+          switchAircraft: aircraftId => switchAircraft({ aircraftId: aircraftId as AircraftSelection["aircraftId"], lodId: "auto" }),
+          placeHover: hover => current.placeHover(hover),
+          setPaused: paused => current.setPaused(paused),
+          isPaused: () => current.isPaused(),
+        });
+      });
+    }
+  }
   return {
     get runtime() { return current.runtime; },
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      stopDroneSimBridge?.();
+      stopDroneSimBridge = null;
       switchAbort.abort();
       const alive = current.alive;
       current.destroy();
@@ -701,6 +737,7 @@ async function createFlightSimSession(
   // ground rendered and read back; and a low flight may light its imagery as at the
   // aircraft, the default only on a very slow device.
   settings.setHostDefault("sky.groundLight.mode", "uniform", "for speed: the light from the ground as one colour, with no image of the ground rendered and read back twice a second (tried on 8 November 2026 and kept)");
+  applyFlightSkyDefaults(settings);
   offerViewpointSurfaceLighting(settings);
   const engineTest = isEngineTestStandRequested(window.location.search);
   const engineInitialState = engineTestStandInitialState(window.location.search);
@@ -1081,6 +1118,7 @@ async function createFlightSimSession(
   }
   // The renderer has said what it is: a very slow device lights imagery as at the aircraft, and takes the ground's light as one colour.
   applySlowDeviceSkyDefaults(settings);
+  applyAerialPerspectiveDefaults(settings);
   // And one of the fastest draws the chase view behind the cockpit screen's interface.
   applyFastestComputerCockpitDefaults(settings);
   let worldLoading = true;
@@ -1226,10 +1264,42 @@ async function createFlightSimSession(
   const stepFlightSampler = createPropertySampler(jsbsim.sdk, STEP_FLIGHT_PATHS);
   stopWatching.push(() => stepFlightSampler.dispose());
   const readStepFlight = (dt: number): StepFlight => stepFlightFrom(stepFlightSampler.read(), dt);
+  const condensationFlightSampler = createPropertySampler(jsbsim.sdk, ["velocities/mach", "aero/alpha-rad",
+    "atmosphere/T-R", "atmosphere/P-psf"]);
+  stopWatching.push(() => condensationFlightSampler.dispose());
+  let condensationMach = Number.NaN;
+  let condensationAlpha = Number.NaN;
+  let condensationTemperatureKelvin = Number.NaN;
+  let condensationPressurePascal = Number.NaN;
+  let condensationSamplerTime = Number.NEGATIVE_INFINITY;
+  const condensationVisualAtmosphere = { temperatureKelvin: Number.NaN, pressurePascal: Number.NaN, relativeHumidityWater: 0 };
+  const condensationVisualSettings = { enabled: true, mode: "gameplay" as "gameplay" | "realistic", visibility: 1 };
   // The auto-trims' and automatic flaps' readings come after the engine's
   // writes, so they are a second batch, read once when the first is needed.
   const trimFlightSampler = createPropertySampler(jsbsim.sdk, TRIM_FLIGHT_PATHS);
   stopWatching.push(() => trimFlightSampler.dispose());
+  const externalPitchProfile = getFdmProfile(initialAircraftId).externalPitch;
+  const localAccelerationSampler = createJsbsimLocalAccelerationSampler(jsbsim.sdk);
+  stopWatching.push(() => localAccelerationSampler.dispose());
+  let latestLocalAcceleration: LocalAccelerationReading = localAccelerationSampler.read();
+  const f35bPitchSensorPaths = externalPitchProfile ? [
+    "accelerations/Nz",
+    "aero/alpha-rad",
+    "velocities/q-rad_sec",
+    "velocities/mach",
+    "inertia/weight-lbs",
+    "fcs/tef-pos-rad",
+    "fcs/elevator-pos-norm",
+    getFdmProfile(initialAircraftId).stovl?.positionProperty ?? "fcs/stovl-pos-norm",
+  ] as const : null;
+  const f35bPitchSampler = f35bPitchSensorPaths
+    ? createPropertySampler(jsbsim.sdk, f35bPitchSensorPaths)
+    : null;
+  if (f35bPitchSampler) stopWatching.push(() => f35bPitchSampler.dispose());
+  let f35bPitchState: F35BPitchControllerState = createF35BPitchControllerState();
+  let pendingF35bPitchOut: F35BPitchStepOutput | null = null;
+  let lastF35bPitchTelemetry: F35BPitchTelemetry | null = null;
+  let f35bPitchNeedsReset = false;
   const syncArbiter = (pilot = inputManager.getControls(), flight?: StepFlight): ControlArbiterResult => {
     if (benchmarkRouteRun) {
       const target = benchmarkRouteRun.targets(readFlightState(jsbsim.sdk));
@@ -1401,6 +1471,13 @@ async function createFlightSimSession(
   };
   let externalTankStepSeconds = 0;
   const physicsLoop = createFixedStepPhysicsLoop(jsbsim.sdk, (state, stepSeconds) => {
+    if (pendingF35bPitchOut) {
+      f35bPitchState = pendingF35bPitchOut.state;
+      lastF35bPitchTelemetry = pendingF35bPitchOut.telemetry;
+      pendingF35bPitchOut = null;
+      f35bPitchNeedsReset = false;
+    }
+    latestLocalAcceleration = localAccelerationSampler.read();
     if (benchmarkRouteRun) {
       benchmarkRouteRun.acceptStep(state, () => runtime.surface.sample(state.latDeg, state.lonDeg)?.heightMeters ?? null);
       if (benchmarkRouteRun.status !== "running") inputManager.setPaused(true);
@@ -1420,6 +1497,15 @@ async function createFlightSimSession(
     spaceStep: coastFlightStep,
     spaceReasons: spaceStateReasons,
   });
+  const resetF35bPitch = (): void => {
+    f35bPitchState = resetF35BPitchControllerState();
+    pendingF35bPitchOut = null;
+    f35bPitchNeedsReset = true;
+    latestLocalAcceleration = localAccelerationSampler.read();
+  };
+  if (typeof physicsLoop.onDiscontinuity === "function") {
+    stopWatching.push(physicsLoop.onDiscontinuity(resetF35bPitch));
+  }
   const flightSurface = createFrameSurfaceQuery(runtime.surface);
   /** The terrain's height under the aircraft, which the HUD bar's altitude above ground is measured from; null while none has loaded there. */
   const groundHeightUnder = (state: FlightState): number | null =>
@@ -1506,10 +1592,63 @@ async function createFlightSimSession(
     lightGain: parameters.get("osfs.exhaust.light.gain"),
     lightRangeMeters: parameters.get("osfs.exhaust.light.rangeMeters"),
   });
+  const contrailState = { emissionMultiplier: 0, opacityMultiplier: 1, lifetimeSeconds: 2 };
+  let contrailCacheTime = Number.NaN;
+  let contrailCacheTemperature = Number.NaN;
+  let contrailCachePressure = Number.NaN;
+  let contrailCacheHumidity = Number.NaN;
+  let contrailCacheMode = "";
+  let contrailCacheEnabled = false;
+  let contrailCacheManual = false;
+  let contrailCacheVisibility = Number.NaN;
+  const contrailThermodynamics = createContrailFormationResult();
+  const contrailAtmosphere = { temperatureKelvin: Number.NaN, pressurePascal: Number.NaN, relativeHumidityWater: 0 };
+  const getContrailState = (state: import("@0sfs/exhaust/createEngineExhaust").EngineExhaustState,
+    legacySmokeProfileId?: string) => {
+    const contrailsEnabled = parameters.get("osfs.condensation.contrailsEnabled");
+    if (!contrailsEnabled) {
+      contrailState.emissionMultiplier = legacySmokeProfileId ? 1 : 0;
+      contrailState.opacityMultiplier = 1;
+      contrailState.lifetimeSeconds = 2;
+      return contrailState;
+    }
+    const manual = parameters.get("osfs.condensation.manualAtmosphere");
+    const temperatureKelvin = manual ? parameters.get("osfs.condensation.temperatureC") + 273.15
+      : state.ambientTemperatureKelvin ?? Number.NaN;
+    const pressurePascal = manual ? parameters.get("osfs.condensation.pressureHpa") * 100
+      : state.ambientPressurePascal ?? Number.NaN;
+    const humidity = parameters.get("osfs.condensation.relativeHumidityWater") / 100;
+    const mode = parameters.get("osfs.condensation.mode");
+    const visibility = parameters.get("osfs.condensation.visibility");
+    const time = state.simulationTimeSeconds;
+    const controlsChanged = humidity !== contrailCacheHumidity || mode !== contrailCacheMode
+      || contrailsEnabled !== contrailCacheEnabled || manual !== contrailCacheManual || visibility !== contrailCacheVisibility
+      || manual && (temperatureKelvin !== contrailCacheTemperature || pressurePascal !== contrailCachePressure);
+    if (!controlsChanged && time - contrailCacheTime < 0.08) return contrailState;
+    contrailAtmosphere.temperatureKelvin = temperatureKelvin;
+    contrailAtmosphere.pressurePascal = pressurePascal;
+    contrailAtmosphere.relativeHumidityWater = humidity;
+    const result = evaluateContrailFormation(contrailAtmosphere, undefined,
+      mode === "gameplay" ? 0.16 : 0, contrailThermodynamics);
+    contrailState.emissionMultiplier = result.formation;
+    contrailState.opacityMultiplier = Math.min(2, Math.max(0, visibility));
+    contrailState.lifetimeSeconds = result.persistenceEligible ? 10 : 2;
+    contrailCacheTime = time;
+    contrailCacheTemperature = temperatureKelvin;
+    contrailCachePressure = pressurePascal;
+    contrailCacheHumidity = humidity;
+    contrailCacheMode = mode;
+    contrailCacheEnabled = contrailsEnabled;
+    contrailCacheManual = manual;
+    contrailCacheVisibility = visibility;
+    return contrailState;
+  };
   const engineVisuals = createAircraftEngineVisuals(jsbsim.sdk, runtime.scene, aircraftPresentation, {
     settings: readExhaustSettings(), requestRender: () => runtime.requestRender(),
     smokeSettings: readSmokeSettings(),
     getWorldFromEcef: () => floatingOrigin?.getWorldFromEcef() ?? null,
+    getContrailsEnabled: () => parameters.get("osfs.condensation.contrailsEnabled"),
+    getContrailState,
     onError: message => flightLog.warn("aircraft", message),
   });
   stopWatching.push(() => engineVisuals.dispose());
@@ -1541,7 +1680,7 @@ async function createFlightSimSession(
   });
   function readSmokeSettings() {
     return {
-      enabled: parameters.get("osfs.exhaust.smoke.enabled"),
+      enabled: parameters.get("osfs.exhaust.smoke.enabled") || parameters.get("osfs.condensation.contrailsEnabled"),
       maxParticles: parameters.get("osfs.exhaust.smoke.maxParticles"),
       emissionPerSecond: parameters.get("osfs.exhaust.smoke.emissionPerSecond"),
       lifetimeSeconds: parameters.get("osfs.exhaust.smoke.lifetimeSeconds"),
@@ -1549,7 +1688,7 @@ async function createFlightSimSession(
       opacity: parameters.get("osfs.exhaust.smoke.opacity"),
     };
   }
-  for (const id of ["osfs.exhaust.smoke.enabled", "osfs.exhaust.smoke.maxParticles", "osfs.exhaust.smoke.emissionPerSecond",
+  for (const id of ["osfs.exhaust.smoke.enabled", "osfs.condensation.contrailsEnabled", "osfs.exhaust.smoke.maxParticles", "osfs.exhaust.smoke.emissionPerSecond",
     "osfs.exhaust.smoke.lifetimeSeconds", "osfs.exhaust.smoke.maxDistanceMeters", "osfs.exhaust.smoke.opacity"] as const) {
     stopWatching.push(parameters.watch(id, () => engineVisuals.setSmokeSettings(readSmokeSettings())));
   }
@@ -1570,6 +1709,29 @@ async function createFlightSimSession(
       return `Active: ${enabled ? "Fly-by-wire" : "Manual"}${parameters.get("osfs.aircraft.controlLaw") === "auto" ? " (aircraft default)" : ""}`;
     }));
   }
+  if (externalPitchProfile) {
+    stopWatching.push(parameters.watch("osfs.aircraft.pitchMode", () => {
+      runtime.requestRender();
+    }));
+    stopWatching.push(settings.setReadingSource("osfs.aircraft.pitchMode", () => {
+      const mode = parameters.get("osfs.aircraft.pitchMode");
+      const t = lastF35bPitchTelemetry;
+      if (mode === "legacy") return "Active: Legacy (XML)";
+      if (!t) return "Active: Vertical acceleration";
+      if (!t.active) {
+        const reason = t.inactiveReason === "manual-mode" ? "Manual"
+          : t.inactiveReason === "stovl" ? "STOVL"
+          : t.inactiveReason === "autopilot" ? "Autopilot"
+          : t.inactiveReason === "on-ground" ? "On ground"
+          : t.inactiveReason;
+        return `Standby (${reason})`;
+      }
+      const auth = t.verticalAuthorityMode === "earth-vertical" ? "Earth vertical"
+        : t.verticalAuthorityMode === "blended-fallback" ? "Blended fallback"
+        : "Body-normal fallback";
+      return `Active: ${auth}`;
+    }));
+  }
   // The throttle lever starts and stops the engine, on this screen and the phone's.
   const engineControl = createEngineControl(jsbsim.sdk, getFdmProfile(initialAircraftId));
   let localStartHeld = false;
@@ -1577,7 +1739,6 @@ async function createFlightSimSession(
   const flightHud: FlightHudHandle = createFlightHud(hudRoot, {
     drone: droneAircraft,
     capabilities: controlCapabilities,
-    onEngineDetails: () => controlPanel?.openOrSelectTab("engine"),
     getActualControls: () => actualControls,
     onGearChange: (down) => { inputManager.setGearDown(down); runtime.requestRender(); },
     onThrottleChange: (value) => { inputManager.setThrottle(value); runtime.requestRender(); },
@@ -1707,6 +1868,25 @@ async function createFlightSimSession(
     getPosition: () => floatingOrigin?.getOriginEcef() ?? null,
   }));
   let aircraft: ReturnType<typeof createPlaceholderAircraft> | null = null;
+  let condensationVisuals: CondensationVisualHandle | null = null;
+  const syncCondensationVisual = (): void => {
+    if (!parameters.get("osfs.condensation.aerodynamicEnabled")) {
+      condensationVisuals?.dispose();
+      condensationVisuals = null;
+      return;
+    }
+    if (!aircraft || condensationVisuals) return;
+    condensationVisuals = createCondensationVisuals(runtime.scene, aircraft.root, () => runtime.requestRender());
+  };
+  for (const id of ["osfs.condensation.aerodynamicEnabled", "osfs.condensation.mode", "osfs.condensation.visibility",
+    "osfs.condensation.manualAtmosphere",
+    "osfs.condensation.temperatureC", "osfs.condensation.pressureHpa", "osfs.condensation.relativeHumidityWater"] as const) {
+    stopWatching.push(parameters.watch(id, () => {
+      syncCondensationVisual();
+      condensationVisuals?.invalidate();
+      runtime.requestRender();
+    }));
+  }
   let aircraftModel: AircraftModelHandle | null = null;
   let aircraftLights: AircraftLightsHandle | null = null;
   let externalTankVisuals: ReturnType<typeof createExternalTankVisuals> | null = null;
@@ -2464,6 +2644,8 @@ async function createFlightSimSession(
         chaseZoomLimits: () => parameters.get("osfs.engineTest.zoomLimits"),
       } : {}),
     });
+    syncCondensationVisual();
+    stopWatching.push(() => { condensationVisuals?.dispose(); condensationVisuals = null; });
     markParametersApplied(settings, ["osfs.camera.chaseDistance", "osfs.camera.chaseHeight", "osfs.camera.chaseZoomLimits", "osfs.camera.nearClipMeters"]);
     if (engineTest) aircraft.setModelLoaded(true);
     aircraft.setViewMode(session.resume?.viewMode ?? "third");
@@ -2852,6 +3034,13 @@ async function createFlightSimSession(
     const onGround = groundOnly ? aircraftOnGround() : undefined;
     return {
       flightState,
+      condensationAir: {
+        temperatureKelvin: condensationTemperatureKelvin,
+        pressurePascal: condensationPressurePascal,
+        mach: condensationMach,
+        angleOfAttackRadians: condensationAlpha,
+      },
+      localAcceleration: latestLocalAcceleration,
       fps: runtime.engine.getFps(),
       paused: displayPaused(),
       aircraftSwitching,
@@ -2928,6 +3117,7 @@ async function createFlightSimSession(
     }
     terrainContact.reset();
     visibleMeshCollision.reset();
+    resetF35bPitch();
     resetWheelSpin("fault");
   };
   /**
@@ -3089,24 +3279,29 @@ async function createFlightSimSession(
 
   const describeDestination = (location: FlightLocation, altitude: number) =>
     `${location.latDeg.toFixed(5)}, ${location.lonDeg.toFixed(5)} at ${altitude.toFixed(1)} m`;
-  const teleportToLocation = (location: FlightLocation, clearanceMeters = 0): void => {
+  const teleportToLocation = (location: FlightLocation, clearanceMeters = 0): Promise<boolean> => {
     const request = ++destinationRequest;
     const wasPaused = inputManager.isPaused();
     setSimulationPaused(true);
     const altitude = location.flightPreset?.mode === "departure"
       ? location.flightPreset.groundElevationMeters + getFdmProfile(aircraftId).stance.staticMeters + 0.17
       : location.altMeters ?? (physicsLoop.getLatestState() ?? initialState).altMeters;
-    void placement.request({
+    return placement.request({
       destination: describeDestination(location, altitude),
       reason: location.flightPreset ? `Move to the selected ${location.flightPreset.mode} position.` : "Move to your selected destination.",
     }).then(accepted => {
-      if (disposed || request !== destinationRequest) return;
-      if (accepted) performLocationPlacement({ ...location, altMeters: altitude }, clearanceMeters);
+      if (disposed || request !== destinationRequest) return false;
+      if (!accepted) {
+        setSimulationPaused(wasPaused);
+        return false;
+      }
+      const placed = performLocationPlacement({ ...location, altMeters: altitude }, clearanceMeters);
       setSimulationPaused(wasPaused);
+      return placed;
     });
   };
-  const performLocationPlacement = (location: FlightLocation, clearanceMeters = 0): void => {
-    if (disposed) return;
+  const performLocationPlacement = (location: FlightLocation, clearanceMeters = 0): Promise<boolean> => {
+    if (disposed) return Promise.resolve(false);
     cancelArmament();
     arrivalCamera?.dispose(); arrivalCamera = null;
     overlapNotice.update(null);
@@ -3147,10 +3342,10 @@ async function createFlightSimSession(
     // the previous region's readiness says nothing about this one.
     const prepared = regionPreparation.prepare(runtime, preview, abort.signal, { aircraftAltitudeMeters: prior.altMeters });
     startArrivalCamera(preview);
-    void prepared.then(async terrain => {
+    return prepared.then(async terrain => {
       finishArrivalForOverride(terrain.overridden);
       await waitForArrival(abort.signal);
-      if (disposed || abort.signal.aborted) return;
+      if (disposed || abort.signal.aborted) return false;
       const destination = { ...location, altMeters: terrain.altitudeMeters };
       const state = placeAircraftAtLocation(destination, terrain.groundHeightMeters);
       aircraftModel?.updateGearVisibility(readControlSurfaceState(jsbsim.sdk, aircraftId).gearDownNorm, true);
@@ -3172,6 +3367,7 @@ async function createFlightSimSession(
       flightAudio.beginEpoch();
       engineVisuals.resetSmoke();
       applyWeather(weather);
+      resetF35bPitch();
       pitchAutoTrim = createAutoTrimState(pitchAutoTrim.enabled);
       rollAutoTrim = createAutoTrimState(rollAutoTrim.enabled);
       arbiterState = resetArbiterHold(arbiterState);
@@ -3205,15 +3401,17 @@ async function createFlightSimSession(
       hudBar?.update(state, runtime.status, measuredFps, inputManager.isPaused(), groundHeightUnder(state));
       loading.hide();
       runtime.requestRender();
+      return true;
     }).catch((error: unknown) => {
-      if (disposed || abort.signal.aborted) return;
+      if (disposed || abort.signal.aborted) return false;
       loading.fail("The destination terrain is not ready. Check your connection and map access, then retry.", {
         retry: () => teleportToLocation(location, clearanceMeters), cause: error,
         ...(error instanceof TerrainRecoveryError ? { actions: [{ label: "Use OpenStreetMap", onClick() {
           setMapSourcePreference("osm-standard", settings);
-          teleportToLocation(location, clearanceMeters);
+          void teleportToLocation(location, clearanceMeters);
         } }] } : {}),
       });
+      return false;
     });
   };
 
@@ -3461,9 +3659,10 @@ async function createFlightSimSession(
           // screens show one engine rather than two sampled at two times.
           engine: (() => {
             const reading = toEngineStatus(engineMonitor.getReading(), engineControl.reading());
+            const placed = reading ? { ...reading, widget: parameters.get("osfs.engineMonitor.showOn") } : reading;
             const refusal = droneRefusal();
-            if (!refusal) return reading;
-            return reading ? { ...reading, blocked: refusal.replace(/°/g, "").slice(0, 60) } : reading;
+            if (!refusal) return placed;
+            return placed ? { ...placed, blocked: refusal.replace(/°/g, "").slice(0, 60) } : placed;
           })(),
           ...(isDroneAircraftId(aircraftId) ? { drone: (droneTelemetry() ?? { available: true as const }) as unknown as AircraftStatus["drone"] } : {}),
           ...(droneAircraft ? { droneMotors: toDroneMotorStatus(droneMotorTelemetry(), {
@@ -3668,10 +3867,94 @@ async function createFlightSimSession(
   };
   const diagnosticsSection = createDiagnosticsSection(diagnosticsSource, { document, reportOnlyHref: reportOnlyAddress(window.location.href) });
   const bugReportPanel = createBugReportPanel(diagnosticsSource, { document, now: () => new Date(), downloads: browserReportDownloads(URL), issueReporter: issueReporterFromBuild() });
+  let climbLightingTest: ClimbLightingTestHandle | null = null;
+  const readClimbLightingSnapshot = (): Record<string, unknown> | null => {
+    if (climbLightingTest) return climbLightingTest.readSnapshot(true);
+    const sky = runtime.sky.getEnvironment();
+    if (!sky) return null;
+    return {
+      lighting: {
+        ev100: Number(sky.ev100.toFixed(4)),
+        meteredEv100: Number(sky.meteredEv100.toFixed(4)),
+        adaptedEv100: Number(sky.adaptedEv100.toFixed(4)),
+        meterPolicy: sky.meterPolicy,
+        terrestrialReferenceHeightMeters: sky.terrestrialReferenceHeightMeters,
+        meterGroundShare: Number(sky.meterGroundShare.toFixed(4)),
+        aerialPerspective: { ...sky.aerialPerspective },
+      },
+    };
+  };
   const makeTestFeedback = () => createTestFeedbackPanel({ document, href: window.location.href, now: () => new Date(),
     downloads: browserReportDownloads(URL), secrets: () => reportSecrets(settings), providers: {
       diagnostics: diagnosticsSource.report,
       flight: () => createPanelSnapshot(),
+      pitch: () => {
+        const flightState = physicsLoop.getLatestState() ?? initialState;
+        const local = latestLocalAcceleration;
+        const t = lastF35bPitchTelemetry;
+        const radToDeg = 180 / Math.PI;
+        return {
+          aircraftId,
+          engineModel,
+          physicsHz,
+          controlLawSetting: parameters.get("osfs.aircraft.controlLaw"),
+          pitchModeSetting: parameters.get("osfs.aircraft.pitchMode"),
+          pitchOwner: lastApResult.owners.pitch,
+          autopilotEngaged: lastApResult.engaged,
+          autoTrimEnabled: pitchAutoTrim.enabled,
+          ownsPitchTrim: t?.active ?? false,
+          useExternalCommand: t?.active ?? false,
+          rawElevatorAxis: appliedControls.elevator,
+          pitchTrimCmdNorm: appliedControls.pitchTrim,
+          actualElevatorNorm: jsbsim.sdk.getPropertyValue("fcs/elevator-pos-norm"),
+          pilotG: readPilotG(jsbsim.sdk),
+          localAcceleration: local.available && local.sample ? {
+            available: true,
+            verticalG: local.sample.verticalG,
+            horizontalG: local.sample.horizontalG,
+            localGravityG: local.sample.localGravityG,
+            specificForceFrdG: [...local.sample.specificForceFrdG],
+          } : { available: false, verticalG: null, horizontalG: null },
+          telemetry: t ? {
+            pitchMode: t.pitchMode,
+            active: t.active,
+            inactiveReason: t.inactiveReason,
+            effectiveAxis: t.effectiveAxis,
+            requestedG: t.requestedG,
+            limitedG: t.limitedG,
+            measuredG: t.measuredG,
+            requestedVerticalG: t.requestedVerticalG,
+            feasibleVerticalG: t.feasibleVerticalG,
+            minFeasibleVerticalG: t.minFeasibleVerticalG,
+            maxFeasibleVerticalG: t.maxFeasibleVerticalG,
+            measuredVerticalG: t.measuredVerticalG,
+            measuredHorizontalG: t.measuredHorizontalG,
+            verticalAuthority: t.verticalAuthority,
+            verticalAuthorityWeight: t.verticalAuthorityWeight,
+            verticalAuthorityMode: t.verticalAuthorityMode,
+            elevatorCmdNorm: t.elevatorCmdNorm,
+            actualElevatorNorm: t.actualElevatorNorm,
+            alphaDeg: t.actualAlphaRad * radToDeg,
+            targetAlphaDeg: t.targetAlphaRad * radToDeg,
+            trimAlphaDeg: t.trimAlphaRad * radToDeg,
+            qbarAuthority: t.qbarAuthority,
+            saturation: { ...t.saturation },
+          } : null,
+          flight: {
+            airspeedKts: flightState.airspeedKts,
+            altitudeMeters: flightState.altMeters,
+            verticalSpeedFps: flightState.verticalSpeedFps,
+            pitchDeg: flightState.pitchRad * radToDeg,
+            rollDeg: flightState.rollRad * radToDeg,
+            headingDeg: flightState.headingRad * radToDeg,
+            pitchRateDegS: jsbsim.sdk.getPropertyValue("velocities/q-rad_sec") * radToDeg,
+            nzCg: jsbsim.sdk.getPropertyValue("accelerations/Nz"),
+            pitchLawModeProp: externalPitchProfile ? jsbsim.sdk.getPropertyValue(externalPitchProfile.modeProperty) : null,
+            pitchExternalCmdProp: externalPitchProfile ? jsbsim.sdk.getPropertyValue(externalPitchProfile.commandProperty) : null,
+          },
+        };
+      },
+      lighting: readClimbLightingSnapshot,
       instruments: () => {
         const canvas = hudRoot.querySelector<HTMLCanvasElement>(".flight-hud__attitude canvas");
         return {
@@ -3697,16 +3980,81 @@ async function createFlightSimSession(
         };
       },
     } });
+  const attachClimbLightingTest = (panel: ReturnType<typeof makeTestFeedback>): void => {
+    climbLightingTest?.destroy();
+    climbLightingTest = null;
+    if (!panel?.session || panel.session.plan.id !== CLIMB_LIGHTING_PLAN_ID) return;
+    climbLightingTest = mountClimbLightingTest({
+      document,
+      session: panel.session,
+      downloads: browserReportDownloads(URL),
+      settings,
+      runtime: {
+        getSkyEnvironment: () => runtime.sky.getEnvironment(),
+        getPose: () => {
+          const state = physicsLoop.getLatestState() ?? initialState;
+          const ground = groundHeightUnder(state);
+          const radToDeg = 180 / Math.PI;
+          const cam = runtime.scene.activeCamera;
+          return {
+            latDeg: state.latDeg,
+            lonDeg: state.lonDeg,
+            altitudeMeters: state.altMeters,
+            aglMeters: ground === null ? null : state.altMeters - ground,
+            headingDeg: ((state.headingRad * radToDeg) % 360 + 360) % 360,
+            pitchDeg: state.pitchRad * radToDeg,
+            rollDeg: state.rollRad * radToDeg,
+            fovDeg: typeof cam?.fov === "number" ? cam.fov * radToDeg : null,
+            paused: displayPaused(),
+          };
+        },
+        getRendererInfo: () => {
+          const scaling = runtime.renderer.engine.getHardwareScalingLevel() || 1;
+          return {
+            backend: runtime.renderer.mode,
+            mapSource: runtime.status.mode === "raster-basemap"
+              ? `raster:${runtime.status.rasterBaseMap?.id ?? "unknown"}`
+              : runtime.status.mode,
+            mapReady: runtime.status.mode !== "fallback" && runtime.status.lastError === null,
+            renderScale: Number((1 / scaling).toFixed(3)),
+            viewportPx: [runtime.renderer.engine.getRenderWidth(), runtime.renderer.engine.getRenderHeight()],
+          };
+        },
+        getTimingSummary: () => {
+          if (!frameProfiler.enabled) return null;
+          const summary = frameProfiler.summary();
+          if (summary.frames <= 0) return null;
+          const gpuSec = summary.sections.find(s => s.name === "gpu");
+          return {
+            frames: summary.frames,
+            frameMeanMs: Number(summary.frame.meanMs.toFixed(3)),
+            frameP95Ms: Number(summary.frame.p95Ms.toFixed(3)),
+            gpuMeanMs: gpuSec ? Number(gpuSec.meanMs.toFixed(3)) : null,
+            gpuP95Ms: gpuSec ? Number(gpuSec.p95Ms.toFixed(3)) : null,
+            gpuTimed: frameProfile.gpuTimed(),
+          };
+        },
+        teleportTo: (location) => teleportToLocation(location),
+        setPaused: setSimulationPaused,
+        requestRender: () => runtime.requestRender(),
+      },
+    });
+  };
   let testFeedback = makeTestFeedback();
+  attachClimbLightingTest(testFeedback);
+  const getTestFeedbackElement = () => climbLightingTest?.element ?? testFeedback?.element;
   let testFeedbackHash = window.location.hash;
   const syncTestFeedbackUrl = (): void => {
     if (testFeedbackHash === window.location.hash) return;
     testFeedbackHash = window.location.hash;
     // Removing a fragment is a same-document navigation: retire its session
     // and its tab instead of keeping the initial checklist on the plain URL.
+    climbLightingTest?.destroy();
+    climbLightingTest = null;
     testFeedback?.destroy();
     testFeedback = makeTestFeedback();
-    controlPanel?.setTestFeedbackTab(testFeedback?.element);
+    attachClimbLightingTest(testFeedback);
+    controlPanel?.setTestFeedbackTab(getTestFeedbackElement());
   };
   window.addEventListener("hashchange", syncTestFeedbackUrl);
   window.addEventListener("popstate", syncTestFeedbackUrl);
@@ -3786,8 +4134,8 @@ async function createFlightSimSession(
     settings,
     parameters,
     meshInspector,
-    overviewTab: overviewMap.element,
-    mapTab: mapPanel.element,
+    mapTab: overviewMap.element,
+    basemapTab: mapPanel.element,
     rendererTab: rendererPanel.element,
     skyTab: skyPanel.element,
     timeTab: timePanel.element,
@@ -3798,7 +4146,7 @@ async function createFlightSimSession(
     accountTab: account.panel,
     browserDataTab: browserData.element,
     bugReportTab: bugReportPanel.element,
-    testFeedbackTab: testFeedback?.element,
+    testFeedbackTab: getTestFeedbackElement(),
     cameraTab: isDroneAircraftId(aircraftId) ? droneCameraTab() ?? undefined : undefined,
     onBugReportShow: () => bugReportPanel.show(),
     interfaceSections,
@@ -4007,7 +4355,7 @@ async function createFlightSimSession(
     onDebugClick: () => controlPanel?.toggleTab("debug"),
     onInputMethodClick: () => controlPanel?.toggleTab("controls"),
     onRendererClick: () => controlPanel?.toggleTab("renderer"),
-    onMapClick: () => controlPanel?.toggleTab("map"),
+    onMapClick: () => controlPanel?.toggleTab("basemap"),
     onStatusClick: () => controlPanel?.toggleTab("location"),
     seaLevel,
     onLogToggle: () => {
@@ -4280,6 +4628,7 @@ async function createFlightSimSession(
     let terrainBlocked = false;
     const physicsStarted = frameProfiler.clock();
     const displayState = physicsLoop.update(deltaSeconds, () => {
+      pendingF35bPitchOut = null;
       if (benchmarkRouteRun && benchmarkRouteRun.status !== "running") return false;
       const contactStarted = frameProfiler.clock();
       const contact = engineTest ? true : terrainContact.update(false, googleTiles, true, true);
@@ -4296,6 +4645,7 @@ async function createFlightSimSession(
       if (contact === "reset") {
         visibleMeshCollision.reset();
         wheelCues.setGroundRevision(++groundRevision);
+        latestLocalAcceleration = localAccelerationSampler.read();
       }
       const collisionStarted = frameProfiler.clock();
       const collisionReset = !engineTest && visibleMeshCollision.update();
@@ -4345,7 +4695,39 @@ async function createFlightSimSession(
         commanded.throttle = 0;
         inputManager.replaceThrottle(0);
       }
-      if (!engineTest && ap.owners.pitch === "pilot") {
+      let pitchOut: F35BPitchStepOutput | null = null;
+      if (profile.externalPitch && f35bPitchSampler) {
+        const controlLawMode = parameters.get("osfs.aircraft.controlLaw");
+        const stovlCmdNorm = profile.stovl ? parameters.get("osfs.aircraft.stovlConversion") : 0;
+        const s = f35bPitchSampler.read();
+        pitchOut = stepF35BPitchController(f35bPitchState, {
+          dtSec: physicsDt,
+          pitchMode: parameters.get("osfs.aircraft.pitchMode"),
+          fbwEnabled: !engineTest && (profile.controlLaw ? controlLawMode !== "manual" : true),
+          owner: ap.owners.pitch,
+          onGround,
+          stovlPosNorm: s[7]!,
+          stovlCmdNorm,
+          elevatorAxis: selected.elevator,
+          nzCg: s[0]!,
+          pilotG: readPilotG(jsbsim.sdk),
+          localAcceleration: latestLocalAcceleration,
+          alphaRad: s[1]!,
+          pitchRateRadS: s[2]!,
+          qbarPsf,
+          vtFps,
+          mach: s[3]!,
+          weightLbs: s[4]!,
+          flapRad: s[5]!,
+          elevatorPosNorm: s[6]!,
+          reset: f35bPitchNeedsReset || contact === "reset",
+        });
+        pendingF35bPitchOut = pitchOut;
+      }
+      if (pitchOut?.ownsPitchTrim) {
+        // Waiting: the assist adopts the wheel again if the pitch law lets go.
+        if (pitchAutoTrim.trim !== null) pitchAutoTrim = createAutoTrimState(pitchAutoTrim.enabled);
+      } else if (!engineTest && ap.owners.pitch === "pilot") {
         const pusher = getFdmProfile(aircraftId).sf50VariantId
           ? jsbsim.sdk.getPropertyValue("fcs/pusher-cmd-norm") : 0;
         const pitched = stepPitchAutoTrim(pitchAutoTrim, {
@@ -4420,6 +4802,12 @@ async function createFlightSimSession(
         } : undefined,
         fullStickRollRate,
         parameters.get("osfs.aircraft.rollTrimRange"),
+        profile.externalPitch ? {
+          modeProperty: profile.externalPitch.modeProperty,
+          commandProperty: profile.externalPitch.commandProperty,
+          useExternalCommand: pitchOut?.useExternalCommand ?? false,
+          commandNorm: pitchOut?.useExternalCommand ? pitchOut.elevatorCmdNorm : 0,
+        } : undefined,
       );
       appliedControls = { ...commanded };
       return contact;
@@ -4497,6 +4885,8 @@ async function createFlightSimSession(
       zoomMeters: zoomMetersFromAltitude(displayState.altMeters - surfaceHeight),
       headingDeg: (displayState.headingRad * 180) / Math.PI,
     });
+    // The view's first step is the frame's second map update: timed on its own, inside flight/view.
+    frameProfiler.add("flight/view/map", sectionStarted);
 
     // The tick's surface queries end here: the floating origin is about to move the world.
     flightSurface.endFrame();
@@ -4536,6 +4926,26 @@ async function createFlightSimSession(
     }
     forcesDebugOverlay?.update(true);
     engineVisuals.read();
+    const condensationNow = performance.now() / 1000;
+    if (condensationNow - condensationSamplerTime >= 0.08) {
+      const values = condensationFlightSampler.read();
+      condensationMach = values[0]!;
+      condensationAlpha = values[1]!;
+      condensationTemperatureKelvin = values[2]! * 5 / 9;
+      condensationPressurePascal = values[3]! * 47.88025898033584;
+      condensationSamplerTime = condensationNow;
+    }
+    const manualCondensationAtmosphere = parameters.get("osfs.condensation.manualAtmosphere");
+    condensationVisualAtmosphere.temperatureKelvin = manualCondensationAtmosphere
+      ? parameters.get("osfs.condensation.temperatureC") + 273.15 : condensationTemperatureKelvin;
+    condensationVisualAtmosphere.pressurePascal = manualCondensationAtmosphere
+      ? parameters.get("osfs.condensation.pressureHpa") * 100 : condensationPressurePascal;
+    condensationVisualAtmosphere.relativeHumidityWater = parameters.get("osfs.condensation.relativeHumidityWater") / 100;
+    condensationVisualSettings.enabled = parameters.get("osfs.condensation.aerodynamicEnabled");
+    condensationVisualSettings.mode = parameters.get("osfs.condensation.mode");
+    condensationVisualSettings.visibility = parameters.get("osfs.condensation.visibility");
+    condensationVisuals?.update(condensationVisualAtmosphere, condensationMach, condensationAlpha,
+      condensationNow, condensationVisualSettings, aircraftBodyRadius);
     const rig = aircraftModel?.getRig();
     if (aircraftModel) {
       const surfaceState = readControlSurfaceState(jsbsim.sdk, aircraftId, {
@@ -4682,6 +5092,11 @@ async function createFlightSimSession(
       runtime.requestRender();
     },
     report: () => diagnostics.report({ allSettings: true }),
+    placeHover: hover => teleportToLocation({
+      latDeg: hover.latDeg, lonDeg: hover.lonDeg, altMeters: hover.altM, headingDeg: hover.headingDeg, airspeedKts: 0,
+    }),
+    setPaused: setSimulationPaused,
+    isPaused: () => inputManager.isPaused(),
     destroy(preserveWorld = false): void {
       if (disposed) return;
       stopMissionPlacement();
@@ -4739,6 +5154,8 @@ async function createFlightSimSession(
       for (const handle of wasmParameters) handle.destroy();
       diagnosticsSection.destroy();
       bugReportPanel.destroy();
+      climbLightingTest?.destroy();
+      climbLightingTest = null;
       testFeedback?.destroy();
       // The page's diagnostics carry the visit's record across an aircraft switch.
       if (!options.diagnostics) diagnostics.destroy();

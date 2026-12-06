@@ -232,8 +232,8 @@ vi.mock("@0sfs/sound/jsbsimAudioAdapter", async importOriginal => {
 });
 vi.mock("@0sfs/aircraft/createAircraftModel", () => ({ createAircraftModel: vi.fn(() => mocks.aircraftModel) }));
 vi.mock("@0sfs/aircraft/createAircraftLights", () => ({ createAircraftLights: vi.fn(() => ({ refresh: vi.fn(), dispose: vi.fn() })) }));
-vi.mock("@foss-earth/ui/browser", async importOriginal => {
-  const actual = await importOriginal<typeof import("@foss-earth/ui/browser")>();
+vi.mock("@g-ai/3d-ui/browser", async importOriginal => {
+  const actual = await importOriginal<typeof import("@g-ai/3d-ui/browser")>();
   return { ...actual, createTestFeedbackPanel: vi.fn(actual.createTestFeedbackPanel) };
 });
 vi.mock("@0sfs/ground-contact/contactDiagnostics", async importOriginal => {
@@ -300,7 +300,7 @@ vi.mock("./hud/createFlightControlPanel", async importOriginal => {
 import type { FrameProfileSession } from "foss-earth/perf";
 import { getAppSettings, resetAppSettings, SETTINGS_STORAGE_KEY } from "foss-earth/settings";
 import { issueReporterFromBuild, startAppDiagnostics } from "foss-earth/diagnostics";
-import { createTestFeedbackPanel } from "@foss-earth/ui/browser";
+import { createTestFeedbackPanel } from "@g-ai/3d-ui/browser";
 import { readContactDiagnostics } from "@0sfs/ground-contact/contactDiagnostics";
 import { flightLog } from "@0sfs/logging/flightLog";
 import { cameraAttitudeView } from "./hud/cameraAttitudeView";
@@ -3187,8 +3187,8 @@ describe("G-forces", () => {
 });
 
 it("offers feedback only while the current URL requests it, including same-document navigation", async () => {
-  const { createTestLink } = await import("@foss-earth/ui/diagnostics");
-  const { SAVED_WORKSPACE_STORAGE_KEY } = await import("@foss-earth/ui/browser");
+  const { createTestLink } = await import("@g-ai/3d-ui/diagnostics");
+  const { SAVED_WORKSPACE_STORAGE_KEY } = await import("@g-ai/3d-ui/browser");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/fly/");
   const storage = new Map([[SAVED_WORKSPACE_STORAGE_KEY, JSON.stringify({

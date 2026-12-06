@@ -1,0 +1,309 @@
+.ab-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  color: inherit;
+}
+
+.ab-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ab-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ab-subtitle {
+  margin: 10px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ab-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+.ab-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ab-tab {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.ab-tab--active {
+  opacity: 1;
+  font-weight: 600;
+}
+
+.ab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.ab-section__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ab-section__title {
+  margin: 0;
+  font-size: 14px;
+}
+
+.ab-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ab-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ab-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ab-unit-input {
+  display: flex;
+  gap: 4px;
+}
+
+.ab-unit-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ab-metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+}
+
+.ab-metric {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ab-metric__label {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.ab-metric__value {
+  font-size: 13px;
+}
+
+.ab-svg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.ab-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ab-figure figcaption {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.ab-svg {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.ab-svg__axis {
+  stroke: rgba(148, 163, 184, 0.45);
+  stroke-width: 1;
+}
+
+.ab-svg__envelope {
+  fill: rgba(34, 197, 94, 0.18);
+  stroke: rgba(34, 197, 94, 0.5);
+  stroke-dasharray: 3 3;
+}
+
+.ab-svg__wing {
+  stroke: #38bdf8;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.ab-svg__planform {
+  fill: rgba(56, 189, 248, 0.22);
+  stroke: #38bdf8;
+  stroke-width: 1.5;
+}
+
+.ab-svg__gear {
+  fill: #94a3b8;
+}
+
+.ab-svg__contact {
+  fill: rgba(148, 163, 184, 0.45);
+}
+
+.ab-svg__fuel {
+  fill: rgba(250, 204, 21, 0.65);
+}
+
+.ab-svg__mass {
+  fill: #e879f9;
+}
+
+.ab-svg__aerorp {
+  fill: #38bdf8;
+}
+
+.ab-svg__cg-empty {
+  fill: #facc15;
+}
+
+.ab-svg__cg-loaded {
+  fill: #f97316;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+
+.ab-svg__label {
+  fill: #e2e8f0;
+  font-size: 10px;
+}
+
+.ab-table-wrap {
+  overflow-x: auto;
+  max-height: 240px;
+}
+
+.ab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ab-table th,
+.ab-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  text-align: left;
+}
+
+.ab-cell-input {
+  width: 78px;
+}
+
+.ab-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ab-badge--ok {
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+}
+
+.ab-badge--warn {
+  background: rgba(250, 204, 21, 0.2);
+  color: #facc15;
+}
+
+.ab-badge--error {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.ab-badge--info {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+
+.ab-diagnostics {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.ab-diagnostics ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.ab-diagnostics--error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+
+.ab-diagnostics--warn {
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+
+.ab-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ab-button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ab-button--primary {
+  font-weight: 600;
+}
+
+.ab-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ab-status {
+  margin: 4px 0 0;
+  font-size: 12px;
+}

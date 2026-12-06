@@ -57,9 +57,16 @@ export function flightProfileOptions(argv) {
   if (argv.includes("--headed") && argv.includes("--headless")) throw new Error("Choose --headed or --headless.");
   if (argv.includes("--build-only") && argv.includes("--no-build")) throw new Error("--build-only cannot be combined with --no-build.");
   if (route && (arg("seconds") !== undefined || arg("settle") !== undefined)) throw new Error("A benchmark route measures its full 180 simulated seconds; omit --seconds and --settle.");
+  const cpuThrottle = positive("cpu-throttle", "1");
+  if (cpuThrottle < 1) throw new Error("--cpu-throttle must be 1 or more.");
+  const traceFrames = positive("trace-frames", "0", true);
+  if (!Number.isInteger(traceFrames)) throw new Error("--trace-frames must be a whole number.");
+  const glCounts = argv.includes("--gl-counts"), timeline = argv.includes("--timeline");
+  // Both wrap or trace every call: their runs attribute work but cannot time it.
+  if (route && (glCounts || timeline)) throw new Error("--gl-counts and --timeline slow the frame; do not combine them with a benchmark route.");
   return { route, headed: !argv.includes("--headless") && (Boolean(route) || argv.includes("--headed")),
     seconds: route ? 180 : positive("seconds", "10"), settleSeconds: route ? 0 : positive("settle", "5", true),
-    timeoutSeconds: positive("timeout", "600"),
+    timeoutSeconds: positive("timeout", "600"), cpuThrottle, traceFrames, glCounts, timeline,
   };
 }
 

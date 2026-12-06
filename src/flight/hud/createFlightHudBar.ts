@@ -1,5 +1,5 @@
 import type { HudInputMode, InputSensitivitySettings } from "foss-earth/input";
-import { attachParameterReset, checkChoice, createChoiceGroup, createExternalLinkIcon } from "@foss-earth/ui/browser";
+import { attachParameterReset, checkChoice, createChoiceGroup, createExternalLinkIcon } from "@g-ai/ui";
 import "foss-earth/shell.css";
 import "foss-earth/input-mode.css";
 import "./createFlightHudBar.css";

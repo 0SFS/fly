@@ -246,3 +246,78 @@ describe("the same C172 at 30, 60 and 120 Hz (comparison, not validation)", () =
     expectPullLike120(runs[30], runs[120], 30);
   });
 });
+
+describe("schedule invariance of identical command sequences in real WASM", () => {
+  it.each([60, 120] as const)(
+    "produces identical C172P trajectories at %i Hz across 30 fps, 60 fps, 144 fps, uneven frames, and external single-step",
+    async physicsHz => {
+      const totalSteps = physicsHz; // 1.0 simulated second
+      const applyCommandForStep = (sdk: JSBSimSdk, step: number): void => {
+        const half = physicsHz / 2;
+        sdk.setPropertyValue("fcs/aileron-cmd-norm", step >= 10 && step < half ? 0.3 : 0);
+        sdk.setPropertyValue("fcs/elevator-cmd-norm", step >= half && step < half + 15 ? -0.25 : 0);
+      };
+
+      const runSchedule = async (
+        driver: "external" | "render-accumulator",
+        frameSchedule: readonly number[],
+      ) => {
+        const sdk = await c172Sdk();
+        await bootstrapC172p(sdk, physicsHz, { latDeg: 34, lonDeg: -118.3, altFt: 5000, headingDeg: 0, airspeedKts: 90 });
+        const stepLog: { step: number; simTimeSec: number; rollRad: number; pitchRad: number; altMeters: number }[] = [];
+        const loop = createFixedStepPhysicsLoop(
+          sdk,
+          (state, _dt, token) => {
+            stepLog.push({
+              step: token.step,
+              simTimeSec: token.simTimeSec,
+              rollRad: state.rollRad,
+              pitchRad: state.pitchRad,
+              altMeters: state.altMeters,
+            });
+          },
+          { physicsHz, initialDriver: driver },
+        );
+
+        const apply = () => {
+          const preStep = loop.getToken().step;
+          if (preStep >= totalSteps) return false;
+          applyCommandForStep(sdk, preStep);
+          return true;
+        };
+
+        if (driver === "external") {
+          while (loop.getToken().step < totalSteps) {
+            const res = loop.step(apply, { driver: "external" });
+            expect(res.kind).toBe("advanced");
+          }
+        } else {
+          let frame = 0;
+          while (loop.getToken().step < totalSteps && frame < totalSteps * 10) {
+            loop.update(frameSchedule[frame % frameSchedule.length]!, apply);
+            frame += 1;
+          }
+        }
+
+        return {
+          finalState: loop.getLatestState()!,
+          simTime: sdk.getSimTime(),
+          stepLog,
+        };
+      };
+
+      const external = await runSchedule("external", []);
+      const fps30 = await runSchedule("render-accumulator", [1 / 30]);
+      const fps60 = await runSchedule("render-accumulator", [1 / 60]);
+      const fps144 = await runSchedule("render-accumulator", [1 / 144]);
+      const uneven = await runSchedule("render-accumulator", [0.005, 0.029, 0.007, 0.037, 0.013]);
+
+      expect(external.stepLog).toHaveLength(totalSteps);
+      for (const run of [fps30, fps60, fps144, uneven]) {
+        expect(run.stepLog).toEqual(external.stepLog);
+        expect(run.finalState).toEqual(external.finalState);
+        expect(run.simTime).toBe(external.simTime);
+      }
+    },
+  );
+});

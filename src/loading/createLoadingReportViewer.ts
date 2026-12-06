@@ -1,5 +1,5 @@
-import { createIconButton } from "@foss-earth/ui/browser";
-import { createIssueReportView, type IssueReportViewHandle } from "@foss-earth/ui/diagnostics";
+import { createIconButton } from "@g-ai/ui";
+import { createIssueReportView, type IssueReportViewHandle } from "@g-ai/3d-ui/diagnostics";
 import "./loadingReportViewer.css";
 
 /** The loading screen hosts the shared report outside the inert application root. */

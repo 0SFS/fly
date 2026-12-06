@@ -1,4 +1,4 @@
-import { createIssueReportView, type IssueReportViewHandle } from "@foss-earth/ui/diagnostics";
+import { createIssueReportView, type IssueReportViewHandle } from "@g-ai/3d-ui/diagnostics";
 
 export interface AircraftSwitchOverlay {
   show(label: string, position?: { x: number; y: number }): void;

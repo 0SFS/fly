@@ -3,7 +3,7 @@ import { capturePendingMultiplayerInvitation } from "./flight/multiplayer/invita
 import { createGameLog, trackViewportInsets, type GameLog, type GameLogLine } from "foss-earth/shell";
 import { getAppIdentity, showReportOnly, startAppDiagnostics, wantsReportOnly, type AppDiagnostics } from "foss-earth/diagnostics";
 import { getAppSettings } from "foss-earth/settings";
-import { attachBootLog, isBrowserRecoveryPage, markBrowserAppReady, reportBrowserAppFailure, whenIsolationSettled } from "@foss-earth/ui/browser";
+import { attachBootLog, isBrowserRecoveryPage, markBrowserAppReady, reportBrowserAppFailure, whenIsolationSettled } from "@g-ai/3d-ui/browser";
 import { appRouteFrom, canonicalAppLocation, flightHref, FOSS_EARTH_URL, type AppRoute } from "@0sfs/rc/appRoute";
 import { offerFullscreen } from "./fullscreen/fullscreen";
 import { createFlightLoadingScreen, type FlightLoadingScreen } from "./loading/createFlightLoadingScreen";

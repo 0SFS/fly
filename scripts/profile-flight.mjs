@@ -21,6 +21,14 @@
  * Routes are headed by default, at 1280x720 CSS px and the display's pixel ratio.
  * --headless is an explicitly labelled diagnostic override. See docs/benchmark-routes.md.
  *   runs: webgpu-webgpu, webgpu-canvas2d, webgl2-canvas2d (globe renderer, then attitude indicator renderer)
+ *   A run ending in -ubo, such as webgl2-webgl2-ubo, draws WebGL2 with uniform buffers on, as phones do. Babylon
+ *   turns them off for every Mac Chrome user agent, so that run hides "Mac OS" in the user agent from the page.
+ * Attribution (see profile-flight-analysis.mjs):
+ *   --cpu-throttle=N  slows the page's main thread N times once the flight has started (not workers or the GPU process).
+ *   --trace-frames=N  keeps N frames whole and reports which sections make the slowest 5% slow.
+ *   --gl-counts       counts every WebGL2 call a frame. It slows the frame: do not time a run that uses it.
+ *   --timeline        records a DevTools trace of the window: main-thread time by kind, outside the sections too.
+ *                     It slows the frame: do not time a run that uses it.
  * Output: build/profile-flight/<local time>/report.json and a screenshot per run.
  */
 import { readFile, rm } from "node:fs/promises";
@@ -30,11 +38,12 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { evaluate, openChrome, waitForExpression } from "./headless-chrome.mjs";
 import { assertFlightProfilePath, flightGoogleKey, flightProfileOptions, prepareFlightProfileOutput, redactFlightProfile, writeFlightProfileArtifact } from "./profile-flight-options.mjs";
+import { GL_COUNTS_SOURCE, glCallCounts, slowFrameComposition, timelineSummary } from "./profile-flight-analysis.mjs";
 import { resolvePagesDistFile } from "./pagesDistFile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const arg = (name, fallback) => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const { route, headed, seconds, settleSeconds, timeoutSeconds } = flightProfileOptions(process.argv.slice(2));
+const { route, headed, seconds, settleSeconds, timeoutSeconds, cpuThrottle, traceFrames, glCounts, timeline } = flightProfileOptions(process.argv.slice(2));
 const buildOnly = process.argv.includes("--build-only");
 const out = await prepareFlightProfileOutput(root, arg("out"));
 const writeArtifact = (name, contents) => writeFlightProfileArtifact(root, path.join(out, name), contents);
@@ -43,6 +52,8 @@ const RUNS = {
   "webgpu-canvas2d": { globe: "webgpu", attitude: "canvas2d" },
   "webgl2-canvas2d": { globe: "webgl2", attitude: "canvas2d" },
   "webgl2-webgl2": { globe: "webgl2", attitude: "webgl2" },
+  "webgl2-canvas2d-ubo": { globe: "webgl2", attitude: "canvas2d", uniformBuffers: true },
+  "webgl2-webgl2-ubo": { globe: "webgl2", attitude: "webgl2", uniformBuffers: true },
 };
 const runNames = arg("runs", "webgpu-webgpu,webgpu-canvas2d,webgl2-canvas2d").split(",");
 for (const name of runNames) if (!RUNS[name]) throw new Error(`Unknown run ${name}; choose from ${Object.keys(RUNS).join(", ")}`);
@@ -126,7 +137,42 @@ const ADAPTER = `(async () => {
   return info ? { vendor: info.vendor, architecture: info.architecture, description: info.description, fallback: Boolean(info.isFallbackAdapter) } : null;
 })()`;
 
-const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed,
+// After the window, for three frames: whether the globe binds uniform buffers, so a -ubo run proves it took effect.
+const UNIFORM_BUFFER_PROBE = `(async () => {
+  if (typeof WebGL2RenderingContext === "undefined") return null;
+  const proto = WebGL2RenderingContext.prototype, original = proto.bindBufferBase;
+  let binds = 0;
+  proto.bindBufferBase = function (target) {
+    if (target === 0x8A11 && this.canvas?.classList?.contains("flight-app__canvas")) binds++;
+    return original.apply(this, arguments);
+  };
+  try { await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
+  finally { proto.bindBufferBase = original; }
+  return binds;
+})()`;
+
+/** Collects a DevTools trace that Tracing.end hands back as a stream. */
+async function stopTimeline(chrome, sessionId) {
+  const complete = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { off(); reject(new Error("The DevTools trace never completed.")); }, 60000);
+    const off = chrome.onEvent(message => {
+      if (message.sessionId !== sessionId || message.method !== "Tracing.tracingComplete") return;
+      clearTimeout(timer); off(); resolve(message.params.stream);
+    });
+  });
+  await chrome.send("Tracing.end", {}, sessionId);
+  const handle = await complete;
+  let text = "";
+  for (;;) {
+    const chunk = await chrome.send("IO.read", { handle, size: 4 << 20 }, sessionId);
+    text += chunk.base64Encoded ? Buffer.from(chunk.data, "base64").toString("utf8") : chunk.data;
+    if (chunk.eof) break;
+  }
+  await chrome.send("IO.close", { handle }, sessionId);
+  return text;
+}
+
+const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed, cpuThrottle, traceFrames, glCounts, timeline,
   displayCompositing: headed, durationClock: route ? "accepted-physics-steps" : "wall-clock",
   baselineStatus: route ? "unverified-route-coverage" : "diagnostic", runs: {} };
 let interrupted = false;
@@ -155,6 +201,13 @@ try {
     await chrome.send("Page.enable", {}, sessionId);
     await chrome.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
     const deviceScaleFactor = await evaluate(chrome, sessionId, "window.devicePixelRatio");
+    if (glCounts) await chrome.send("Page.addScriptToEvaluateOnNewDocument", { source: GL_COUNTS_SOURCE }, sessionId);
+    if (run.uniformBuffers) {
+      // Babylon's ExceptionList turns uniform buffers off for /Mac OS.+Chrome/; nothing else in the app reads "Mac OS".
+      const userAgent = await evaluate(chrome, sessionId, "navigator.userAgent");
+      if (!userAgent.includes("Mac OS")) throw new Error(`${name}: not a Mac user agent, so uniform buffers are already on; run ${name.replace(/-ubo$/, "")} instead.`);
+      await chrome.send("Emulation.setUserAgentOverride", { userAgent: userAgent.replaceAll("Mac OS", "MacOS") }, sessionId);
+    }
     await chrome.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 720, deviceScaleFactor, mobile: false }, sessionId);
     if (googleKey) await chrome.send("Page.addScriptToEvaluateOnNewDocument", { source:
       `if (location.origin === ${JSON.stringify(ORIGIN)}) localStorage.setItem('foss-earth.settings.v1', ${JSON.stringify(JSON.stringify({ version: 1, values: { "map.source.googleKey": googleKey, "map.source.basemap": "google" } }))});`,
@@ -170,6 +223,9 @@ try {
       await writeArtifact(`${name}-stuck.png`, Buffer.from(shot.data, "base64"));
       throw new Error(`${name}: the flight never started (${error.message}). Exceptions: ${current.exceptions.join(" | ")}`);
     }
+    // Throttled only once flying, so loading does not take N times as long.
+    if (cpuThrottle > 1) await chrome.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle }, sessionId);
+    if (traceFrames) await evaluate(chrome, sessionId, `window.osfsFrameProfiler.configure({ traceFrames: ${traceFrames} })`);
     if (route) {
       // The app resets the larger profiler window when the route actually
       // starts. Do not discard its first seconds while streaming settles.
@@ -179,10 +235,27 @@ try {
     } else {
       await new Promise(resolve => setTimeout(resolve, settleSeconds * 1000));
       // A fresh window, after the spawn's streaming has settled.
-      await evaluate(chrome, sessionId, "window.osfsFrameProfiler.enabled = false, window.osfsFrameProfiler.enabled = true");
+      if (timeline) await chrome.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { recordMode: "recordAsMuchAsPossible",
+        includedCategories: ["toplevel", "devtools.timeline", "disabled-by-default-devtools.timeline", "v8.execute", "disabled-by-default-v8.gc"] } }, sessionId);
+      await evaluate(chrome, sessionId, `window.osfsFrameProfiler.enabled = false, window.osfsFrameProfiler.enabled = true${glCounts ? ", window.__osfsGlCounts.reset()" : ""}`);
       await new Promise(resolve => setTimeout(resolve, seconds * 1000));
     }
     const measured = JSON.parse(await evaluate(chrome, sessionId, SUMMARY));
+    if (timeline && !route) {
+      const text = await stopTimeline(chrome, sessionId);
+      await writeArtifact(`${name}-timeline.json`, text);
+      measured.timeline = timelineSummary(JSON.parse(text));
+      measured.timelineFile = `${name}-timeline.json`;
+    }
+    if (glCounts) measured.glCalls = glCallCounts(await evaluate(chrome, sessionId, "window.__osfsGlCounts.read()"));
+    if (traceFrames) {
+      const trace = await evaluate(chrome, sessionId, "JSON.stringify(window.osfsFrameProfiler.trace().frames)");
+      await writeArtifact(`${name}-frames.json`, trace);
+      measured.slowFrames = slowFrameComposition(JSON.parse(trace));
+      measured.framesFile = `${name}-frames.json`;
+    }
+    if (run.globe === "webgl2") measured.uniformBufferBindsIn3Frames = await evaluate(chrome, sessionId, UNIFORM_BUFFER_PROBE);
+    if (run.uniformBuffers && !measured.uniformBufferBindsIn3Frames) throw new Error(`${name}: the globe bound no uniform buffers, so the run is not on the phones' path.`);
     measured.gpuAdapter = await evaluate(chrome, sessionId, ADAPTER);
     const shot = await chrome.send("Page.captureScreenshot", { format: "png" }, sessionId);
     await writeArtifact(`${name}.png`, Buffer.from(shot.data, "base64"));
@@ -207,6 +280,16 @@ try {
       const label = `${"  ".repeat(section.depth)}${section.name}`;
       console.log(`  ${label.padEnd(30)} mean ${section.meanMs.toFixed(3).padStart(7)} ms  p95 ${section.p95Ms.toFixed(3).padStart(7)} ms  ${(section.shareOfFrame * 100).toFixed(1).padStart(5)}% of frame`);
     }
+    if (run.globe === "webgl2") console.log(`  uniform buffers: ${measured.uniformBufferBindsIn3Frames ? `on (${measured.uniformBufferBindsIn3Frames} binds in 3 frames)` : "off"}`);
+    if (measured.glCalls?.frames) {
+      const g = measured.glCalls.globe;
+      console.log(`  GL a frame: ${g.calls} calls, ${g.draws} draws, ${g.uniformCalls} uniform*, ${g.uniformBufferUploads} uniform-buffer uploads (${g.uniformBufferBytes} B), ${g.uniformBufferBinds} buffer binds, ${g.programs} programs`);
+    }
+    if (measured.slowFrames) {
+      const s = measured.slowFrames;
+      console.log(`  slowest ${s.slowFrames} of ${s.frames} frames: ${s.slowBusyMeanMs} ms in sections against ${s.busyMeanMs} ms; added by ${s.sections.slice(0, 4).map(row => `${row.section} +${row.addedMs}`).join(", ")}`);
+    }
+    if (measured.timeline) console.log(`  timeline a frame: busy ${measured.timeline.busyMsPerFrame} ms; ${Object.entries(measured.timeline.selfMsPerFrame).map(([kind, ms]) => `${kind} ${ms}`).join(", ")}; forced in frame ${JSON.stringify(measured.timeline.forcedInFrameMsPerFrame)}`);
     if (current.exceptions.length) console.log(`  exceptions: ${current.exceptions.join(" | ")}`);
     await chrome.send("Target.closeTarget", { targetId });
     sessions.delete(sessionId);

@@ -5,12 +5,15 @@ import { createCameraControlsPanel } from "@0sfs/drone-camera/cameraControls";
 import { poseVisualGimbal, slewGimbal } from "@0sfs/camera-gimbal";
 import { setDroneMeshHook } from "@0sfs/aircraft/droneMeshHook";
 import { readFlightState } from "@0sfs/ground-contact/ecefBridge";
-import type { DroneFeatureHooks, DroneMeshMount, DroneMotorPosition, DroneMotorReading, DroneStepContext, DroneViewContext } from "./droneGate";
+import type {
+  DroneFeatureHooks, DroneMeshMount, DroneMotorPosition, DroneMotorReading, DroneSimPort, DroneSimTargets, DroneSimTelemetry, DroneStepContext, DroneStill,
+  DroneViewContext,
+} from "./droneGate";
 import {
   activeAircraftId, droneHeldCapture, droneHeldGimbal, droneMotorTelemetry, droneRefusal, setDroneHeldGimbal, setDroneHeldCapture, setDroneAcousticTelemetry, setDroneMotorTelemetry, setDroneRefusal, setDroneTelemetry,
 } from "./droneGate";
 import { mountDroneProceduralMesh } from "./buildDroneProceduralMesh";
-import { createCaptureRig, type CaptureRig } from "@0sfs/drone-camera/captureFrame";
+import { CaptureRefusal, createCaptureRig, type CaptureOptions, type CaptureRig } from "@0sfs/drone-camera/captureFrame";
 import { createCaptureSequence, sequenceZip } from "@0sfs/drone-camera/captureSequence";
 import { createDroneController, type DroneController } from "./droneController";
 import { createDroneGimbal, type DroneGimbalRig } from "./droneGimbal";
@@ -24,12 +27,27 @@ import { createDroneCameraPreview } from "./droneCameraPreview";
 import { droneMotorPosition } from "./droneMotorTelemetry";
 import { createQuadEngineMonitor } from "@0sfs/engines/quadEngineMonitor";
 import { getAppSettings } from "foss-earth/settings";
+import { shootDroneStill, stillPose, wrap360 } from "./droneStill";
 
 function wrapDegrees(degrees: number): number {
   return Math.atan2(Math.sin(degrees * Math.PI / 180), Math.cos(degrees * Math.PI / 180)) * 180 / Math.PI;
 }
 function round(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+/** The simulator's own settle judgment for bridge telemetry. A remote app applies its own profile. */
+const SIM_SETTLE = { headingDeg: 1, gimbalPitchDeg: 0.5, rateDegPerSec: 1 } as const;
+const SIM_BLOCKED = "A development session is flying this drone.";
+
+/** A refusal with the bridge's machine-readable code. */
+export class DroneSimRefusal extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "DroneSimRefusal";
+    this.code = code;
+  }
 }
 
 /**
@@ -68,17 +86,35 @@ export function attach(registration: {
   const mountTarget = { rollDeg: 0, yawDeg: 0 };
   const mountActual = { rollDeg: 0, yawDeg: 0 };
   let automaticGimbal = false;
+  // Development simulator bridge: while targets are set, they hold command authority.
+  type PendingSimStill = {
+    signal?: AbortSignal;
+    settled: boolean;
+    onAbort?: () => void;
+    resolve(still: DroneStill): void;
+    reject(error: unknown): void;
+  };
+  let simTargets: DroneSimTargets | null = null;
+  let simAircraftId: string | null = null;
+  let simStillQueued: PendingSimStill | null = null;
+  let simStillActive: PendingSimStill | null = null;
+  let simGeneration = 0;
+  let simBaseline: { sdk: unknown; simTimeS: number } | null = null;
+  let simBaselinePending = false;
+  let simScene: unknown = null;
+  let simTelemetry: Omit<DroneSimTelemetry, "settled" | "latDeg" | "lonDeg" | "altM" | "cameraOrientation"> | null = null;
+  let rateSample: { headingDeg: number; gimbalDeg: number; simTimeS: number } | null = null;
   const preview = createDroneCameraPreview(document, {
     readAim() {
       const current = profile();
       return { yawDeg: mountTarget.yawDeg, pitchDeg: droneHeldGimbal(),
         yawMinDeg: current?.gimbalYawMinDeg ?? 0, yawMaxDeg: current?.gimbalYawMaxDeg ?? 0,
         pitchMinDeg: -90, pitchMaxDeg: current?.gimbalMaxDeg ?? 0,
-        enabled: Boolean(current) && !sequence.isCapturing() && !droneHeldCapture() };
+        enabled: Boolean(current) && !sequence.isCapturing() && !droneHeldCapture() && !simTargets };
     },
     onAim(yawDeg, pitchDeg) {
       const current = profile();
-      if (!current || sequence.isCapturing() || droneHeldCapture()) return;
+      if (!current || sequence.isCapturing() || droneHeldCapture() || simTargets) return;
       setDroneHeldGimbal(Math.max(-90, Math.min(current.gimbalMaxDeg, pitchDeg)));
       setMountTarget("yawDeg", yawDeg);
     },
@@ -88,7 +124,7 @@ export function attach(registration: {
     preview: preview.element,
     onGimbalPitch(deg) {
       const current = profile();
-      if (!current || sequence.isCapturing() || droneHeldCapture()) return;
+      if (!current || sequence.isCapturing() || droneHeldCapture() || simTargets) return;
       setDroneHeldGimbal(Math.max(-90, Math.min(current.gimbalMaxDeg, deg)));
       refreshCameraPanel();
       lastView?.requestRender();
@@ -96,6 +132,7 @@ export function attach(registration: {
     onGimbalRoll(deg) { setMountTarget("rollDeg", deg); },
     onGimbalYaw(deg) { setMountTarget("yawDeg", deg); },
     onCapture(on) {
+      if (simTargets) { refreshCameraPanel(); return; }
       setDroneHeldCapture(on);
       // A desktop stop also cancels a phone-held sequence until that toggle is
       // released. A new explicit start releases the cancellation.
@@ -104,7 +141,7 @@ export function attach(registration: {
       lastView?.requestRender();
     },
     onShutter() {
-      if (stillBusy || pendingStill || sequence.isCapturing()) return;
+      if (stillBusy || pendingStill || sequence.isCapturing() || simTargets) return;
       pendingStill = true;
       refreshCameraPanel();
       lastView?.requestRender();
@@ -114,6 +151,29 @@ export function attach(registration: {
     const id = activeAircraftId();
     return id ? quadProfile(id) : null;
   };
+  function finishSimStill(request: PendingSimStill, outcome: { ok: true; still: DroneStill } | { ok: false; error: unknown }) {
+    if (request.settled) return;
+    request.settled = true;
+    if (request.onAbort && request.signal) request.signal.removeEventListener("abort", request.onAbort);
+    if (simStillQueued === request) simStillQueued = null;
+    if (simStillActive === request) simStillActive = null;
+    if (outcome.ok) request.resolve(outcome.still);
+    else request.reject(outcome.error);
+  }
+  function rejectPendingSimStills(code: string, message: string) {
+    const queued = simStillQueued;
+    const active = simStillActive;
+    if (queued) finishSimStill(queued, { ok: false, error: new DroneSimRefusal(code, message) });
+    if (active) finishSimStill(active, { ok: false, error: new DroneSimRefusal(code, message) });
+  }
+  function releaseSimAuthority(code: string, message: string) {
+    simTargets = null;
+    simAircraftId = null;
+    simBaseline = null;
+    simBaselinePending = false;
+    simTelemetry = null;
+    rejectPendingSimStills(code, message);
+  }
   function releaseController() {
     controller?.dispose();
     controller = null;
@@ -126,7 +186,7 @@ export function attach(registration: {
   }
   function setMountTarget(axis: "rollDeg" | "yawDeg", deg: number) {
     const current = profile();
-    if (!current || sequence.isCapturing() || droneHeldCapture() || !Number.isFinite(deg)) return;
+    if (!current || sequence.isCapturing() || droneHeldCapture() || simTargets || !Number.isFinite(deg)) return;
     const min = axis === "rollDeg" ? current.gimbalRollMinDeg : current.gimbalYawMinDeg;
     const max = axis === "rollDeg" ? current.gimbalRollMaxDeg : current.gimbalYawMaxDeg;
     mountTarget[axis] = Math.max(min ?? 0, Math.min(max ?? 0, deg));
@@ -163,9 +223,99 @@ export function attach(registration: {
     },
     dispose() { disposeMesh(); disposeMesh = () => {}; },
   };
+  const simPort: DroneSimPort = {
+    profile() {
+      const current = profile();
+      return current ? {
+        aircraftId: current.id, nativeWidth: current.sensorW, nativeHeight: current.sensorH,
+        hfovRad: current.hfovRad, vfovRad: current.vfovRad, gimbalMinDeg: current.gimbalMinDeg, gimbalMaxDeg: current.gimbalMaxDeg,
+      } : null;
+    },
+    webgpu: () => lastView?.rendererMode === "webgpu",
+    setAuthority(targets) {
+      const current = profile();
+      if (targets) {
+        if (!current) throw new DroneSimRefusal("AIRCRAFT_CHANGED", "No drone is applied.");
+        if (!Number.isFinite(targets.yawDeg) || !Number.isFinite(targets.gimbalPitchDeg)) throw new TypeError("Targets must be finite.");
+        if (!simTargets || simAircraftId !== current.id) {
+          // A session starts from a quiet camera: no sequence, held capture or queued shutter.
+          sequence.reset();
+          setDroneHeldCapture(false);
+          captureStopped = false;
+          pendingStill = false;
+          simBaselinePending = true;
+          simScene = null;
+          rateSample = null;
+        }
+        simAircraftId = current.id;
+        simTargets = {
+          yawDeg: wrap360(targets.yawDeg),
+          gimbalPitchDeg: Math.max(current.gimbalMinDeg, Math.min(current.gimbalMaxDeg, targets.gimbalPitchDeg)),
+        };
+      } else {
+        releaseSimAuthority("SESSION_CLOSED", "The development session closed.");
+      }
+      refreshCameraPanel();
+      lastView?.requestRender();
+    },
+    resetHover() {
+      const current = profile();
+      if (!current) throw new DroneSimRefusal("AIRCRAFT_CHANGED", "No drone is applied.");
+      ensure(current).resetHover();
+      // The placement that preceded this reset is the session's own discontinuity.
+      simBaselinePending = true;
+      rateSample = null;
+    },
+    telemetry() {
+      const sample = simTelemetry;
+      if (!sample) return null;
+      const state = lastView?.state;
+      const target = simTargets;
+      const headingError = target ? Math.abs(((sample.headingDeg - target.yawDeg + 540) % 360) - 180) : Infinity;
+      return {
+        ...sample,
+        cameraOrientation: { yawDeg: wrap360(sample.headingDeg + mountActual.yawDeg), pitchDeg: sample.gimbalPitchDeg, rollDeg: mountActual.rollDeg },
+        settled: target !== null && headingError <= SIM_SETTLE.headingDeg
+          && Math.abs(sample.gimbalPitchDeg - target.gimbalPitchDeg) <= SIM_SETTLE.gimbalPitchDeg
+          && Math.abs(sample.yawRateDegPerSec) <= SIM_SETTLE.rateDegPerSec
+          && Math.abs(sample.gimbalPitchRateDegPerSec) <= SIM_SETTLE.rateDegPerSec,
+        latDeg: state?.latDeg ?? NaN,
+        lonDeg: state?.lonDeg ?? NaN,
+        altM: state?.altMeters ?? NaN,
+      };
+    },
+    generation: () => simGeneration,
+    captureStill(signal) {
+      if (!simTargets) return Promise.reject(new DroneSimRefusal("SESSION_CLOSED", "No development session holds the camera."));
+      const current = profile();
+      if (!current || current.id !== simAircraftId) {
+        return Promise.reject(new DroneSimRefusal("AIRCRAFT_CHANGED", "The active aircraft changed."));
+      }
+      if (signal?.aborted) return Promise.reject(new DroneSimRefusal("SESSION_CLOSED", "The development session closed."));
+      if (simStillQueued || simStillActive || stillBusy) {
+        return Promise.reject(new CaptureRefusal("CAMERA_BUSY", "A still is already being captured."));
+      }
+      if (lastView && lastView.rendererMode !== "webgpu") {
+        return Promise.reject(new CaptureRefusal("WEBGPU_UNAVAILABLE", "360° capture requires WebGPU."));
+      }
+      return new Promise<DroneStill>((resolve, reject) => {
+        const request: PendingSimStill = { signal, settled: false, resolve, reject };
+        if (signal) {
+          request.onAbort = () => finishSimStill(request, { ok: false, error: new DroneSimRefusal("SESSION_CLOSED", "The development session closed.") });
+          signal.addEventListener("abort", request.onAbort, { once: true });
+        }
+        simStillQueued = request;
+        lastView?.requestRender();
+      });
+    },
+  };
   const hooks: DroneFeatureHooks = {
     cameraTab: () => cameraPanel.element,
-    releaseAircraft(id) { if (bound === id) releaseController(); },
+    simBridge: simPort,
+    releaseAircraft(id) {
+      if (simAircraftId === id) releaseSimAuthority("AIRCRAFT_CHANGED", "The drone aircraft was released.");
+      if (bound === id) releaseController();
+    },
     createEngineMonitor(root, options) {
       const monitor = createQuadEngineMonitor(root, { ...options, summaryMode: "passive" });
       return {
@@ -179,14 +329,26 @@ export function attach(registration: {
     },
     beforeStep(step: DroneStepContext) {
       const current = profile();
-      if (!current) { releaseController(); return; }
-      if (step.command.shutter && !shutterSeen) pendingStill = true;
+      if (!current) {
+        if (simTargets) releaseSimAuthority("AIRCRAFT_CHANGED", "The active aircraft is no longer a drone.");
+        releaseController();
+        return;
+      }
+      if (simTargets && simAircraftId !== current.id) {
+        releaseSimAuthority("AIRCRAFT_CHANGED", "The active aircraft changed.");
+      }
+      // A development session's targets replace the desktop, phone and sequence commands.
+      const authority = simTargets;
+      if (step.command.shutter && !shutterSeen && !authority) pendingStill = true;
       shutterSeen = step.command.shutter;
       terrain = step.terrainMeters;
       if (!step.command.capture360) captureStopped = false;
-      const requested = captureStopped ? { ...step.command, capture360: false } : step.command;
+      const requested = authority ? {
+        pitch: 0, roll: 0, vertical: 0, yaw: 0, yawMode: "angle" as const, yawAngleDeg: authority.yawDeg,
+        gimbalPitchDeg: authority.gimbalPitchDeg, sport: false, shutter: false, capture360: false,
+      } : captureStopped ? { ...step.command, capture360: false } : step.command;
       const controllerNow = ensure(current);
-      automaticGimbal = requested.capture360 || sequence.isCapturing();
+      automaticGimbal = authority !== null || requested.capture360 || sequence.isCapturing();
       const rollBefore = mountActual.rollDeg, yawBefore = mountActual.yawDeg;
       mountActual.rollDeg = slewGimbal(mountActual.rollDeg, automaticGimbal ? 0 : mountTarget.rollDeg, step.dtSeconds,
         current.gimbalRollMinDeg ?? 0, current.gimbalRollMaxDeg ?? 0, current.gimbalSlewDeg);
@@ -196,6 +358,7 @@ export function attach(registration: {
       const planned = sequence.command(requested);
       commandedGimbalDeg = planned.gimbalPitchDeg;
       const result = controllerNow.step(step.sdk, planned, step.dtSeconds, step.terrainMeters);
+      noteSimStep(step, result);
       setDroneAcousticTelemetry({ aircraftId: current.id, propulsionId: current.propulsionId, ...result.acoustic });
       motorReadings = current.rotors.map((rotor, index) => ({
         position: rotor.position, rpm: result.rpm[index]!, direction: rotor.spin,
@@ -237,7 +400,14 @@ export function attach(registration: {
     },
     afterView(view: DroneViewContext) {
       const current = profile();
-      if (!current) { releaseController(); return; }
+      if (!current) {
+        if (simTargets) releaseSimAuthority("AIRCRAFT_CHANGED", "The active aircraft is no longer a drone.");
+        releaseController();
+        return;
+      }
+      if (simTargets && simAircraftId !== current.id) {
+        releaseSimAuthority("AIRCRAFT_CHANGED", "The active aircraft changed.");
+      }
       // A paused aircraft switch has no physics step to bind its mount limits.
       ensure(current);
       lastView = view;
@@ -288,6 +458,10 @@ export function attach(registration: {
         flow = device ? createOpticalFlow(device) : null;
       }
       const gimbalDeg = controller?.gimbalDeg() ?? 0;
+      if (simTargets && simScene !== view.scene) {
+        if (simScene !== null) simGeneration += 1;
+        simScene = view.scene;
+      }
       gimbal?.pose(view.state, gimbalDeg, mountActual);
       if (definition.gimbal) {
         const nodes = view.aircraftRoot.getChildTransformNodes?.() ?? [];
@@ -309,13 +483,26 @@ export function attach(registration: {
           if (texture) flow?.push(texture, 320, Math.round(320 * current.sensorH / current.sensorW / 2) * 2, current.vfovRad, dt);
         }).catch(error => setDroneRefusal(error instanceof Error ? error.message : String(error)));
       }
-      if (pendingStill && gimbal) {
+      if (simStillQueued && gimbal && !stillBusy) {
+        const request = simStillQueued;
+        simStillQueued = null;
+        if (request.signal?.aborted || !simTargets) {
+          finishSimStill(request, { ok: false, error: new DroneSimRefusal("SESSION_CLOSED", "The development session closed.") });
+        } else {
+          simStillActive = request;
+          void shoot(current, view, gimbalDeg, { requireNativeScale: true }).then(
+            still => finishSimStill(request, { ok: true, still }),
+            error => finishSimStill(request, { ok: false, error }),
+          );
+        }
+      } else if (pendingStill && gimbal) {
         pendingStill = false;
         takeStill(current, view, gimbalDeg);
       }
       publish(current, gimbalDeg, view);
     },
     dispose() {
+      simPort.setAuthority(null);
       releaseController();
       for (const rotor of rotors) rotor.dispose();
       rotors = []; rotorPivots = [];
@@ -332,7 +519,7 @@ export function attach(registration: {
       registration.setMesh(null);
       setDroneTelemetry(null);
       setDroneMotorTelemetry(null);
-    setDroneAcousticTelemetry(null);
+      setDroneAcousticTelemetry(null);
       setDroneRefusal(null);
     },
   };
@@ -359,21 +546,56 @@ export function attach(registration: {
       mslM: state.altMeters,
     };
   }
-  function takeStill(current: DroneProfile, view: DroneViewContext, gimbalDeg: number) {
-    if (!gimbal || !capture) return;
+  /** The shared single-shot routine: the desktop shutter and the simulator bridge both take stills here. */
+  function shoot(current: DroneProfile, view: DroneViewContext, gimbalDeg: number, options: CaptureOptions): Promise<DroneStill> {
+    if (!gimbal || !capture) return Promise.reject(new CaptureRefusal("WEBGPU_UNAVAILABLE", "360° capture requires WebGPU."));
     const meta = pose(current, gimbalDeg, view.state, terrain);
+    const where = stillPose(meta, { latDeg: view.state.latDeg, lonDeg: view.state.lonDeg, altM: view.state.altMeters,
+      aglM: terrain === null ? null : meta.aglM });
     stillBusy = true;
     refreshCameraPanel();
-    void capture.capture(gimbal.camera, current, meta).then(shot => {
+    return shootDroneStill(capture, gimbal.camera, current, meta, where, motorSimTime, options).then(still => {
       setDroneRefusal(null);
-      downloadZip(`0sfs-still-${current.id}.zip`, sequenceZip([{ name: `DJI_000_${gimbalDeg.toFixed(2)}_${meta.yawDeg.toFixed(2)}.jpg`, bytes: shot.jpeg }]));
-    }).catch(error => {
-      const message = error instanceof Error ? error.message : String(error);
-      setDroneRefusal(message);
+      return still;
+    }, (error: unknown) => {
+      setDroneRefusal(error instanceof Error ? error.message : String(error));
+      throw error;
     }).finally(() => {
       stillBusy = false;
       refreshCameraPanel();
     });
+  }
+  function takeStill(current: DroneProfile, view: DroneViewContext, gimbalDeg: number) {
+    void shoot(current, view, gimbalDeg, {}).then(still => {
+      downloadZip(`0sfs-still-${current.id}.zip`, sequenceZip([{
+        name: `DJI_000_${gimbalDeg.toFixed(2)}_${still.pose.headingDeg.toFixed(2)}.jpg`, bytes: still.jpeg,
+      }]));
+    }, () => { /* shoot() reported the refusal on the panel. */ });
+  }
+  /** Bridge telemetry and discontinuities, from the step the controller just took. */
+  function noteSimStep(step: DroneStepContext, result: ReturnType<DroneController["step"]>) {
+    if (!simTargets) return;
+    if (simBaselinePending || !simBaseline) {
+      simBaselinePending = false;
+    } else if (step.sdk !== simBaseline.sdk || result.simTimeS < simBaseline.simTimeS) {
+      // Something else placed, recovered or replaced the aircraft under the session.
+      simGeneration += 1;
+      rateSample = null;
+    }
+    simBaseline = { sdk: step.sdk, simTimeS: result.simTimeS };
+    const headingDeg = wrap360(result.psi * 180 / Math.PI);
+    const previous = rateSample;
+    const elapsed = previous ? result.simTimeS - previous.simTimeS : 0;
+    const fresh = previous !== null && elapsed > 0 && elapsed < 0.25;
+    const yawRateDegPerSec = fresh ? (((headingDeg - previous.headingDeg + 540) % 360) - 180) / elapsed : 0;
+    const gimbalPitchRateDegPerSec = fresh ? (result.gimbalDeg - previous.gimbalDeg) / elapsed : 0;
+    if (!previous || elapsed !== 0) rateSample = { headingDeg, gimbalDeg: result.gimbalDeg, simTimeS: result.simTimeS };
+    simTelemetry = {
+      simTimeS: result.simTimeS, headingDeg, yawRateDegPerSec: fresh ? yawRateDegPerSec : simTelemetry?.yawRateDegPerSec ?? 0,
+      gimbalPitchDeg: result.gimbalDeg,
+      gimbalPitchRateDegPerSec: fresh ? gimbalPitchRateDegPerSec : simTelemetry?.gimbalPitchRateDegPerSec ?? 0,
+      onGround: result.onGround, armed: result.armed, aglM: result.aglM,
+    };
   }
   function publish(current: DroneProfile, gimbalDeg: number, view: DroneViewContext) {
     const flowNow = flow?.latest();
@@ -401,22 +623,22 @@ export function attach(registration: {
       label: current.label,
       gimbalMinDeg: -90,
       gimbalMaxDeg: current.gimbalMaxDeg,
-      gimbalTargetDeg: sequence.isCapturing() ? commandedGimbalDeg : droneHeldGimbal(),
+      gimbalTargetDeg: simTargets ? simTargets.gimbalPitchDeg : sequence.isCapturing() ? commandedGimbalDeg : droneHeldGimbal(),
       gimbalPitchDeg: controller?.gimbalDeg() ?? 0,
       gimbalRollMinDeg: current.gimbalRollMinDeg ?? 0,
       gimbalRollMaxDeg: current.gimbalRollMaxDeg ?? 0,
-      gimbalRollTargetDeg: sequence.isCapturing() || droneHeldCapture() ? 0 : mountTarget.rollDeg,
+      gimbalRollTargetDeg: simTargets || sequence.isCapturing() || droneHeldCapture() ? 0 : mountTarget.rollDeg,
       gimbalRollDeg: mountActual.rollDeg,
       gimbalYawMinDeg: current.gimbalYawMinDeg ?? 0,
       gimbalYawMaxDeg: current.gimbalYawMaxDeg ?? 0,
-      gimbalYawTargetDeg: sequence.isCapturing() || droneHeldCapture() ? 0 : mountTarget.yawDeg,
+      gimbalYawTargetDeg: simTargets || sequence.isCapturing() || droneHeldCapture() ? 0 : mountTarget.yawDeg,
       gimbalYawDeg: mountActual.yawDeg,
       captureHeld: droneHeldCapture(),
       isCapturing: sequence.isCapturing(),
       capturePhase: sequence.phase(),
       nodeIndex: sequence.nodeIndex(),
       nodeCount: sequence.nodeCount(),
-      blocked: lastView && lastView.rendererMode !== "webgpu" ? "360° capture requires WebGPU." : null,
+      blocked: simTargets ? SIM_BLOCKED : lastView && lastView.rendererMode !== "webgpu" ? "360° capture requires WebGPU." : null,
       error: droneRefusal(),
       paused: lastView?.paused ?? true,
       stillBusy: stillBusy || pendingStill,

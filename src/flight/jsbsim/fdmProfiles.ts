@@ -53,6 +53,11 @@ export interface FdmProfile {
     enabledProperty: string;
     automaticMode: Exclude<FlightControlLawMode, "auto">;
   };
+  /** Optional host-managed conventional pitch law adapter properties. */
+  externalPitch?: {
+    modeProperty: string;
+    commandProperty: string;
+  };
   /**
    * A fly-by-wire roll-rate command: the native property holding the rate full
    * stick asks for, deg/s, and the source model's own, which an autopilot flies.

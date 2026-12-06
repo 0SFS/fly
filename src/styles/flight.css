@@ -213,6 +213,19 @@
     "armament engine throttle";
 }
 
+/* The spool diagram lives in Engine until asked for beside the throttle. An empty slot must not keep a row. */
+.flight-hud__engine:empty { display: none; }
+.flight-hud__yaw-throttle:not(:has(.flight-hud__engine:not(:empty))) {
+  grid-template-areas:
+    "eval ."
+    "yaw throttle";
+}
+.flight-hud__yaw-throttle[data-armament="true"]:not(:has(.flight-hud__engine:not(:empty))) {
+  grid-template-areas:
+    "armament eval ."
+    "armament yaw throttle";
+}
+
 .flight-hud__throttle {
   grid-area: throttle;
   display: flex;
@@ -1456,7 +1469,7 @@ html[data-world-edges="flush"] .flight-toolbar-instruments :where(.flight-hud__t
 }
 .flight-hud[data-drone="true"] .flight-hud__yaw-throttle {
   grid-template-columns: var(--flight-attitude-size);
-  grid-template-areas: "eval" "details" "engine-stick";
+  grid-template-areas: "eval" "engine-stick";
   justify-items: stretch;
   row-gap: 4px;
 }
@@ -1514,18 +1527,6 @@ html[data-world-edges="flush"] .flight-toolbar-instruments :where(.flight-hud__t
   font-size: 9px;
   white-space: nowrap;
   pointer-events: none;
-}
-.flight-hud__engine-details {
-  grid-area: details;
-  justify-self: end;
-  padding: 2px 7px;
-  border: 1px solid var(--ctl-line-bright);
-  border-radius: 6px;
-  color: inherit;
-  background: var(--ctl-surface);
-  font: inherit;
-  font-size: 10px;
-  cursor: pointer;
 }
 @media (max-width: 720px) {
   .flight-hud:not([data-layout="compact"]) {

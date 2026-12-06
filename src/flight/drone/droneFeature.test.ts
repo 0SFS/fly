@@ -22,7 +22,8 @@ const mocks = vi.hoisted(() => ({
   rotor: vi.fn(),
   capture: vi.fn<CaptureRig["capture"]>(async () => ({ jpeg: new Uint8Array([0xff, 0xd8]), width: 4000, height: 3000, scale: 1 })),
 }));
-vi.mock("@0sfs/drone-camera/captureFrame", () => ({
+vi.mock("@0sfs/drone-camera/captureFrame", async importOriginal => ({
+  ...await importOriginal<typeof import("@0sfs/drone-camera/captureFrame")>(),
   createCaptureRig: () => ({ capture: mocks.capture, proxy: vi.fn(async () => null), dispose: vi.fn() }),
 }));
 vi.mock("@0sfs/drone-camera/zipStore", async importOriginal => ({
@@ -204,11 +205,10 @@ describe("simulated motor telemetry", () => {
     expect(create).toHaveBeenCalledTimes(4);
   });
 });
-function mountView(paused = false, aircraftRoot: unknown = { getChildTransformNodes: () => [] }) {
+function mountView(paused = false, aircraftRoot: unknown = { getChildTransformNodes: () => [] }, rendererMode: DroneViewContext["rendererMode"] = "webgpu", scene: unknown = { getEngine: () => ({}), getTransformNodeByName: () => null, activeCamera: null }) {
   hooks!.afterView({
-    state: viewState, rendererMode: "webgpu", paused, terrainMeters: 200,
-    scene: { getEngine: () => ({}), getTransformNodeByName: () => null, activeCamera: null },
-    aircraftRoot, requestRender: mocks.render,
+    state: viewState, rendererMode, paused, terrainMeters: 200,
+    scene, aircraftRoot, requestRender: mocks.render,
   } as unknown as DroneViewContext);
 }
 
@@ -271,7 +271,8 @@ describe("lazy Camera tab", () => {
     expect(droneTelemetry()?.gimbalRollDeg).toBe(25);
     expect(mocks.pose).toHaveBeenLastCalledWith(viewState, expect.any(Number), { rollDeg: 25, yawDeg: -15 });
     panel.querySelector<HTMLButtonElement>('[aria-label="Take still"]')!.click();mountView(true);
-    await vi.waitFor(() => expect(mocks.capture).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
+    expect(mocks.capture).toHaveBeenCalledOnce();
     expect(mocks.capture.mock.calls[0]![2].gimbalRollDeg).toBeCloseTo(25);
     expect(mocks.capture.mock.calls[0]![2].gimbalYawDeg).toBeCloseTo(-15);
     // Spherical capture temporarily centers the overrides, retaining pilot targets for later.
@@ -310,5 +311,101 @@ describe("lazy Camera tab", () => {
     step(200);mountView();expect(droneTelemetry()?.isCapturing).toBe(false);
     step(200, false);step(200);mountView();
     expect(droneTelemetry()?.isCapturing).toBe(true);
+  });
+});
+
+describe("development simulator bridge port", () => {
+  it("takes command authority over desktop panel, phone shutter, and 360 sequence", () => {
+    const port = hooks!.simBridge!;
+    expect(port.profile()).toMatchObject({ aircraftId: "dji-mini2", nativeWidth: 4000, nativeHeight: 3000, gimbalMinDeg: -90, gimbalMaxDeg: 20 });
+    step(200, true); mountView();
+    expect(droneTelemetry()?.isCapturing).toBe(true);
+
+    port.setAuthority({ yawDeg: 350, gimbalPitchDeg: -45 });
+    const panel = hooks!.cameraTab!(); document.body.append(panel);
+    expect(panel.textContent).toContain("A development session is flying this drone.");
+
+    // Desktop and phone commands are ignored while authority is active.
+    panel.querySelector<HTMLButtonElement>('[aria-label="Take still"]')!.click();
+    simTimeS += 1 / 120;
+    hooks!.beforeStep({ dtSeconds: 1 / 120, sdk, command: { ...command, shutter: true, capture360: true }, terrainMeters: 200 });
+    mountView();
+    expect(droneTelemetry()?.isCapturing).toBe(false);
+    expect(mocks.capture).not.toHaveBeenCalled();
+
+    // Gimbal slews toward the dev target, and telemetry reports rates and settle state.
+    for (let i = 0; i < 40; i++) step(200, true);
+    mountView();
+    const telemetry = port.telemetry()!;
+    expect(telemetry.headingDeg).toBe(0);
+    expect(telemetry.gimbalPitchDeg).toBeCloseTo(-45, 2);
+    expect(telemetry.gimbalPitchRateDegPerSec).toBeCloseTo(0, 2);
+    expect(telemetry.cameraOrientation).toEqual({ yawDeg: 0, pitchDeg: telemetry.gimbalPitchDeg, rollDeg: 0 });
+    expect(telemetry.settled).toBe(false); // heading 0 vs target 350 -> 10 deg error
+
+    port.setAuthority({ yawDeg: 359.5, gimbalPitchDeg: -45 });
+    expect(port.telemetry()!.settled).toBe(true); // 0.5 deg error across 0/360 wrap
+  });
+
+  it("captures native-scale stills with SHA-256 and enforces CAMERA_BUSY, SESSION_CLOSED, and AIRCRAFT_CHANGED", async () => {
+    const port = hooks!.simBridge!;
+    step(200, false); mountView();
+    port.setAuthority({ yawDeg: 0, gimbalPitchDeg: 0 });
+
+    // Single native-scale still capture.
+    const stillPromise = port.captureStill();
+    // Overlapping capture while queued gets CAMERA_BUSY.
+    await expect(port.captureStill()).rejects.toMatchObject({ code: "CAMERA_BUSY" });
+    mountView();
+    const still = await stillPromise;
+    expect(mocks.capture).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), { requireNativeScale: true });
+    expect(still).toMatchObject({ width: 4000, height: 3000, scale: 1 });
+    expect(still.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(mocks.download).not.toHaveBeenCalled();
+
+    // In-flight capture rejects immediately when authority closes.
+    let resolveCapture!: (value: { jpeg: Uint8Array; width: number; height: number; scale: number }) => void;
+    mocks.capture.mockImplementationOnce(() => new Promise(resolve => { resolveCapture = resolve; }));
+    const inFlight = port.captureStill();
+    mountView();
+    await expect(port.captureStill()).rejects.toMatchObject({ code: "CAMERA_BUSY" });
+    port.setAuthority(null);
+    await expect(inFlight).rejects.toMatchObject({ code: "SESSION_CLOSED" });
+    resolveCapture({ jpeg: new Uint8Array([0xff, 0xd8]), width: 4000, height: 3000, scale: 1 });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    // Aircraft change during a pending capture rejects with AIRCRAFT_CHANGED.
+    port.setAuthority({ yawDeg: 0, gimbalPitchDeg: 0 });
+    const pending = port.captureStill();
+    noteActiveAircraft("cessna-172");
+    mountView();
+    await expect(pending).rejects.toMatchObject({ code: "AIRCRAFT_CHANGED" });
+  });
+
+  it("rejects capture on non-WebGPU and bumps generation on unrequested discontinuities", async () => {
+    const port = hooks!.simBridge!;
+    const sceneA = { getEngine: () => ({}), getTransformNodeByName: () => null, activeCamera: null };
+    const sceneB = { getEngine: () => ({}), getTransformNodeByName: () => null, activeCamera: null };
+    step(200, false); mountView(false, { getChildTransformNodes: () => [] }, "webgl2", sceneA);
+    expect(port.webgpu()).toBe(false);
+    port.setAuthority({ yawDeg: 0, gimbalPitchDeg: 0 });
+    await expect(port.captureStill()).rejects.toMatchObject({ code: "WEBGPU_UNAVAILABLE" });
+
+    // Generation tracks unrequested discontinuities, not resetHover().
+    const gen0 = port.generation();
+    step(200, false); mountView(false, { getChildTransformNodes: () => [] }, "webgpu", sceneA);
+    expect(port.generation()).toBe(gen0);
+    port.resetHover();
+    simTimeS = 0; // placement resets sim time
+    step(200, false);
+    step(200, false);
+    expect(port.generation()).toBe(gen0);
+    // Unrequested backwards time jump bumps generation.
+    simTimeS = 0;
+    step(200, false);
+    expect(port.generation()).toBe(gen0 + 1);
+    // Unrequested scene swap bumps generation.
+    mountView(false, { getChildTransformNodes: () => [] }, "webgpu", sceneB);
+    expect(port.generation()).toBe(gen0 + 2);
   });
 });

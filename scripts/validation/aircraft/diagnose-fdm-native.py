@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Say why a JSBSim aircraft fails, in words, using a native JSBSim build.
 
-    PYTHONPATH=../Felipegalind0/jsbsim/build/native/tests \\
+    PYTHONPATH=../jsbsim/build/native/tests \\
       python3 scripts/validation/aircraft/diagnose-fdm-native.py \\
       build/fg-aircraft-inventory/<run>/fdm J3Cub p51d-jsbsim
 

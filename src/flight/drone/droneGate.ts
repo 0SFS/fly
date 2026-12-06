@@ -66,9 +66,87 @@ export interface DroneFeatureHooks {
   createEngineMonitor?(root: HTMLElement, options: import("@0sfs/engines/engineMonitor").EngineMonitorOptions): import("@0sfs/engines/engineMonitor").EngineMonitorHandle;
   /** Immediately releases a removed active aircraft and clears its native wrench. */
   releaseAircraft?(aircraftId: string): void;
+  /** The development simulator bridge's port into the applied feature. */
+  simBridge?: DroneSimPort;
   beforeStep(step: DroneStepContext): void;
   afterView(view: DroneViewContext): void;
   dispose(): void;
+}
+
+/** Where a still was taken. Headings are degrees clockwise from north in [0, 360); pitches are negative-down. */
+export interface DroneStillPose {
+  headingDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  gimbalPitchDeg: number;
+  gimbalYawDeg: number;
+  gimbalRollDeg: number;
+  latDeg: number;
+  lonDeg: number;
+  altM: number;
+  aglM: number | null;
+  timestampIso: string;
+}
+
+/** One still from the shared single-shot routine. */
+export interface DroneStill {
+  jpeg: Uint8Array;
+  width: number;
+  height: number;
+  scale: number;
+  /** Lowercase hexadecimal SHA-256 of `jpeg`. */
+  sha256: string;
+  pose: DroneStillPose;
+  simTimeS: number;
+}
+
+export interface DroneSimProfile {
+  aircraftId: string;
+  nativeWidth: number;
+  nativeHeight: number;
+  hfovRad: number;
+  vfovRad: number;
+  gimbalMinDeg: number;
+  gimbalMaxDeg: number;
+}
+
+export interface DroneSimTargets {
+  /** Degrees clockwise from north. */
+  yawDeg: number;
+  /** Degrees, negative-down. */
+  gimbalPitchDeg: number;
+}
+
+export interface DroneSimTelemetry {
+  simTimeS: number;
+  headingDeg: number;
+  yawRateDegPerSec: number;
+  gimbalPitchDeg: number;
+  gimbalPitchRateDegPerSec: number;
+  cameraOrientation: { yawDeg: number; pitchDeg: number; rollDeg: number };
+  /** The simulator's own settle judgment; a remote app applies its own profile. */
+  settled: boolean;
+  onGround: boolean;
+  armed: boolean;
+  latDeg: number;
+  lonDeg: number;
+  altM: number;
+  aglM: number | null;
+}
+
+/** What the development-only simulator bridge may ask of the applied drone feature. */
+export interface DroneSimPort {
+  profile(): DroneSimProfile | null;
+  webgpu(): boolean;
+  /** Targets take command authority from the desktop panel, the phone and the 360 sequence; null releases it. */
+  setAuthority(targets: DroneSimTargets | null): void;
+  /** The controller's deterministic hover, anchored where the aircraft is at the next physics step. */
+  resetHover(): void;
+  telemetry(): DroneSimTelemetry | null;
+  /** Bumped by a discontinuity the session did not make: a placement, a recovery or a new flight model. */
+  generation(): number;
+  /** One native-size still on the next eligible frame. Rejects with a coded refusal. */
+  captureStill(signal?: AbortSignal): Promise<DroneStill>;
 }
 
 export interface DroneStepContext {

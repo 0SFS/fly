@@ -48,7 +48,7 @@ import {
 const KNOTS = { id: "kt", text: "kt" } as const;
 const G_UNIT = { id: "g", text: "g" } as const;
 
-const MAP_DETAIL = { tab: "map", section: "detail" } as const;
+const MAP_DETAIL = { tab: "basemap", section: "detail" } as const;
 const MODEL = { tab: "aircraft", section: "model" } as const;
 const MESH_INSPECTOR = { tab: "aircraft", section: "mesh-inspector" } as const;
 const INSTRUMENTS = { tab: "renderer", section: "instruments" } as const;
@@ -56,6 +56,7 @@ const UI_SCALE = { tab: "interface", section: "scale" } as const;
 const HUD = { tab: "interface", section: "hud" } as const;
 const EXHAUST = { tab: "exhaust", section: "gas" } as const;
 const EXHAUST_SMOKE = { tab: "exhaust", section: "smoke" } as const;
+const CONDENSATION = { tab: "atmosphere", section: "conditions" } as const;
 const EXTERNAL_TANKS = { tab: "renderer", section: "external-tanks" } as const;
 const RELEASED_STORES = { tab: "renderer", section: "released-stores" } as const;
 const REARM = { tab: "fuel", section: "rearm" } as const;
@@ -78,6 +79,7 @@ export const FLIGHT_SECTION_TITLES: readonly (readonly [tab: string, section: st
   ["interface", "hud", "Flight instruments"],
   ["exhaust", "gas", "Gas and luminance"],
   ["exhaust", "smoke", "Smoke"],
+  ["atmosphere", "conditions", "Conditions"],
   ...SOUND_SECTION_TITLES_1,
   ["renderer", "external-tanks", "Released fuel tanks"],
   ["renderer", "released-stores", "Released weapons"],
@@ -691,6 +693,64 @@ export const OSFS_PARAMETERS = [
     unit: "ratio", kind: "number", step: 0.001, bounds: within(0, 1), default: 0.025,
     defaultReason: "Modern jet exhaust is not a dense rocket smoke trail; this is a restrained visual approximation.",
     home: main(EXHAUST_SMOKE), appliesLive: true, source: "exhaust/src/createEngineSmoke.ts",
+  },
+  {
+    id: "osfs.condensation.mode", label: "Condensation model",
+    description: "Gameplay softens formation and increases visibility within bounded limits. Realistic uses the thermodynamic formation thresholds and ice-relative persistence test.",
+    unit: "none", kind: "choice", choices: [
+      { id: "gameplay", label: "Gameplay", description: "More visible condensation for memorable maneuvering." },
+      { id: "realistic", label: "Realistic", description: "Use the reduced physical model's thresholds." },
+    ], default: "gameplay", defaultReason: "Make the effect discoverable in ordinary flight while preserving temperature and humidity response.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.aerodynamicEnabled", label: "Airframe condensation",
+    description: "Show clouds caused by local expansion over wings and vortex regions. Uses a compact authored pressure-field profile and does not change aerodynamic forces.",
+    unit: "none", kind: "boolean", default: true,
+    defaultReason: "The signature high-lift vapor effect is part of the default flight presentation.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.contrailsEnabled", label: "Engine contrails",
+    description: "Show exhaust trails when hot, moist exhaust mixing reaches water saturation. Trail persistence depends on ambient ice-relative humidity.",
+    unit: "none", kind: "boolean", default: true,
+    defaultReason: "Exhaust trails complete the aircraft condensation effect and remain independent of airframe condensation.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.manualAtmosphere", label: "Manual temperature and pressure",
+    description: "Use the temperature and pressure below, or use JSBSim's live temperature and pressure. Relative humidity remains the explicit value below because no live humidity observation is available.",
+    unit: "none", kind: "boolean", default: true,
+    defaultReason: "Humidity is not currently available as a trustworthy live flight input, so the displayed initial conditions are explicit and reproducible.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.temperatureC", label: "Ambient temperature",
+    description: "Ambient static temperature used by the model and phase graph when Manual atmosphere is selected.",
+    unit: { id: "°C", text: "°C" }, kind: "number", step: 1, bounds: within(-110, 55), default: 15,
+    defaultReason: "A warm, ordinary low-altitude reference makes the gameplay condensation response easy to inspect.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.pressureHpa", label: "Ambient pressure",
+    description: "Ambient static pressure used by the exhaust mixing criterion and shown as the current slice in the phase graph.",
+    unit: { id: "hPa", text: "hPa" }, kind: "number", step: 10, bounds: within(1, 1100), default: 1013,
+    defaultReason: "Use standard sea-level pressure for the initial manual atmosphere.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.relativeHumidityWater", label: "Relative humidity over water",
+    description: "Water-vapor partial pressure divided by liquid-water saturation pressure. Values over 100% are allowed for supersaturated conditions.",
+    unit: { id: "%", text: "%" }, kind: "number", step: 1, bounds: within(0, 150), default: 72,
+    defaultReason: "Humid enough to make low-pressure expansion visible in gameplay without assuming a saturated atmosphere.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
+  },
+  {
+    id: "osfs.condensation.visibility", label: "Cloud visibility",
+    description: "Visual gain on formed condensate. Realistic mode keeps formation thresholds physical while this setting changes appearance only.",
+    unit: "ratio", kind: "number", step: 0.05, bounds: within(0, 2), default: 1,
+    defaultReason: "Use unit presentation gain and tune the texture/profile against the scene exposure.",
+    home: main(CONDENSATION), appliesLive: true, source: "src/flight/condensation/condensationModel.ts",
   },
 
   // Interface → Scale: the size of everything drawn over the view.

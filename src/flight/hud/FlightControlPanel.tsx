@@ -6,6 +6,7 @@ import type { MeshInspectorHandle } from "foss-earth/diagnosticDrawing";
 import type { SettingsRegistry } from "foss-earth/settings";
 import {
   type GeodeticLocation,
+  type WindowSearchEntry,
   type WindowTabDefinition,
 } from "foss-earth/windowing";
 import type { FlightLocationPanel } from "../location/flightLocation";
@@ -18,6 +19,7 @@ import {
   Crosshair,
   Fan,
   Flame,
+  Droplets,
   Fuel,
   Gauge,
   Navigation,
@@ -76,6 +78,8 @@ import { SoundSettingsPanel, type SoundAction } from "@0sfs/sound/SoundSettingsP
 import { AUDIO_PARAMETER_IDS } from "@0sfs/sound/audioSettings";
 import { FrameBudgetPanel } from "./FrameBudgetPanel";
 import { GResponsePreview, GVisionHint, PassOutHint } from "./GResponsePreview";
+import type { LocalAccelerationReading } from "@0sfs/g-forces/localAcceleration";
+import { LocalAccelerationRow } from "./LocalAccelerationRow";
 import { RemoteControlTab, type MountPhonePairing } from "@0sfs/rc/RemoteControlTab";
 import { PhoneCameraTuningPanel } from "@0sfs/rc/PhoneCameraTuningPanel";
 import { LoggingPanel, type LoggingAction, type LoggingPanelState } from "@0sfs/logging/LoggingPanel";
@@ -93,8 +97,43 @@ import type { SharedSettingsPatch } from "@0sfs/multiplayer/sharedSettings";
 import { ModsTab } from "../mods/ModsTab";
 import { SpaceTab } from "../space/SpaceTab";
 import { getSpaceSnapshot, subscribeSpaceSession } from "@0sfs/space/session";
+import { evaluateAerodynamicExpansion, evaluateContrailFormation, saturationVaporPressureIcePa,
+  saturationVaporPressureWaterPa, type CondensationAtmosphere } from "../condensation/condensationModel";
 
-export type FlightPanelTab = "weather" | "aircraft" | "camera" | "fuel" | "armament" | "damage" | "shared-settings" | "autopilot" | "controls" | "remote" | "multiplayer" | "sound" | "exhaust" | "engine" | "gforces" | "logging" | "space" | "mods" | "debug";
+export type FlightPanelTab = "weather" | "aircraft" | "camera" | "fuel" | "armament" | "damage" | "shared-settings" | "autopilot" | "controls" | "remote" | "multiplayer" | "sound" | "exhaust" | "atmosphere" | "engine" | "gforces" | "logging" | "space" | "mods" | "debug";
+
+const WEATHER_CONTROL_LABELS = {
+  windDirection: "Wind direction",
+  windSpeed: "Wind speed",
+  calm: "Calm",
+} as const;
+
+const FLIGHT_SEARCH_ENTRIES: readonly WindowSearchEntry<FlightPanelTab>[] = [
+  {
+    id: "weather.wind-direction",
+    tabId: "weather",
+    title: WEATHER_CONTROL_LABELS.windDirection,
+    text: "Set the wind direction.",
+    keywords: ["breeze"],
+    target: { type: "search-target", id: "weather.wind-direction" },
+  },
+  {
+    id: "weather.wind-speed",
+    tabId: "weather",
+    title: WEATHER_CONTROL_LABELS.windSpeed,
+    text: "Set the wind speed in knots.",
+    keywords: ["breeze", "gust"],
+    target: { type: "search-target", id: "weather.wind-speed" },
+  },
+  {
+    id: "weather.calm",
+    tabId: "weather",
+    title: WEATHER_CONTROL_LABELS.calm,
+    text: "Clear the wind.",
+    keywords: ["reset wind"],
+    target: { type: "search-target", id: "weather.calm" },
+  },
+];
 
 const TAB_DEFINITIONS: readonly WindowTabDefinition<FlightPanelTab>[] = [
   { id: "weather", label: "Weather" },
@@ -110,6 +149,7 @@ const TAB_DEFINITIONS: readonly WindowTabDefinition<FlightPanelTab>[] = [
   { id: "multiplayer", label: "Multiplayer" },
   { id: "sound", label: "Sound" },
   { id: "exhaust", label: "Exhaust" },
+  { id: "atmosphere", label: "Atmosphere" },
   { id: "engine", label: "Engine" },
   { id: "gforces", label: "G-forces" },
   { id: "logging", label: "Logging" },
@@ -132,6 +172,7 @@ const TAB_ICONS = {
   multiplayer: Users,
   sound: Volume2,
   exhaust: Flame,
+  atmosphere: Droplets,
   engine: Fan,
   gforces: Weight,
   logging: ScrollText,
@@ -149,6 +190,8 @@ export interface FlightWeatherState {
 
 export interface FlightControlPanelSnapshot {
   flightState: FlightState;
+  /** Latest 12.5 Hz flight-air sample used by condensation when manual T/P is off. */
+  condensationAir?: { temperatureKelvin: number; pressurePascal: number; mach: number; angleOfAttackRadians: number };
   fps: number;
   paused: boolean;
   /** The flight the next session resumes, or null when none is saved. */
@@ -183,10 +226,12 @@ export interface FlightControlPanelSnapshot {
   damage: AircraftDamageSnapshot;
   sharedSettings: SharedSettingsPanelState;
   logging: LoggingPanelState;
+  /** Latest accepted-step CG local-acceleration reading for the read-only G-forces row, or null/omitted when unavailable. */
+  localAcceleration?: LocalAccelerationReading | null;
 }
 
 /** Every tab the panel can show: the flight's own, and the shared globe tabs. */
-export type FlightOverlayTab = "location" | "overview" | "map" | "renderer" | "sky" | "time" | "vr" | "bug-report" | "test-feedback" | "account" | "browser-data" | FlightPanelTab;
+export type FlightOverlayTab = "location" | "map" | "basemap" | "renderer" | "sky" | "time" | "vr" | "bug-report" | "test-feedback" | "account" | "browser-data" | FlightPanelTab;
 
 export interface FlightControlPanelOptions {
   /** The app's settings registry, whose sections the tabs draw. */
@@ -198,9 +243,9 @@ export interface FlightControlPanelOptions {
   /** The current aircraft hierarchy; the controller updates independently of flight telemetry. */
   meshInspector?: MeshInspectorHandle;
   /** The shared map of the view. Flight-only marks are drawn by the host that builds it. */
-  overviewTab?: HTMLElement;
+  mapTab?: HTMLElement;
   /** The shared Basemap tab's contents, from `createMapSourcePanel`. */
-  mapTab: HTMLElement;
+  basemapTab: HTMLElement;
   /** The shared Renderer tab's contents, from `createRendererPanel`. */
   rendererTab: HTMLElement;
   /** The shared Sky tab's contents, from `createSkyPanel`: where the Sun is, the atmosphere, the ground under it and exposure. */
@@ -411,8 +456,8 @@ function WeatherPanel({
 
   return (
     <div className="flight-panel__content">
-      <label className="flight-panel__field">
-        <span>Wind direction <output>{weather.windDirectionDeg.toFixed(0)}°</output></span>
+      <label className="flight-panel__field" data-search-target="weather.wind-direction">
+        <span>{WEATHER_CONTROL_LABELS.windDirection} <output>{weather.windDirectionDeg.toFixed(0)}°</output></span>
         <Resettable changed={weather.windDirectionDeg !== DEFAULT_WEATHER.windDirectionDeg}
           label={`Reset Wind direction to the default: ${DEFAULT_WEATHER.windDirectionDeg}°`}
           onReset={() => updateWeather({ windDirectionDeg: DEFAULT_WEATHER.windDirectionDeg })}>
@@ -425,8 +470,8 @@ function WeatherPanel({
           />
         </Resettable>
       </label>
-      <label className="flight-panel__field">
-        <span>Wind speed <output>{weather.windSpeedKts.toFixed(0)} kt</output></span>
+      <label className="flight-panel__field" data-search-target="weather.wind-speed">
+        <span>{WEATHER_CONTROL_LABELS.windSpeed} <output>{weather.windSpeedKts.toFixed(0)} kt</output></span>
         <Resettable changed={weather.windSpeedKts !== DEFAULT_WEATHER.windSpeedKts}
           label={`Reset Wind speed to the default: ${DEFAULT_WEATHER.windSpeedKts} kt`}
           onReset={() => updateWeather({ windSpeedKts: DEFAULT_WEATHER.windSpeedKts })}>
@@ -439,12 +484,98 @@ function WeatherPanel({
           />
         </Resettable>
       </label>
-      <button className="flight-panel__command" type="button" aria-label="Calm: clear the wind" title="Clear the wind"
+      <button data-search-target="weather.calm" className="flight-panel__command" type="button" aria-label="Calm: clear the wind" title="Clear the wind"
         onClick={() => updateWeather({ windDirectionDeg: 0, windSpeedKts: 0 })}>
-        Calm
+        {WEATHER_CONTROL_LABELS.calm}
       </button>
     </div>
   );
+}
+
+function CondensationPanel({ parameters, settings, snapshot }: Pick<FlightControlPanelProps, "parameters" | "settings" | "snapshot">) {
+  const watch = useCallback((id: Parameters<typeof parameters.watch>[0], onChange: () => void) =>
+    parameters.watch(id, onChange), [parameters]);
+  const mode = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.mode", listener), [watch]),
+    () => parameters.get("osfs.condensation.mode"));
+  const temperatureC = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.temperatureC", listener), [watch]),
+    () => parameters.get("osfs.condensation.temperatureC"));
+  const pressureHpa = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.pressureHpa", listener), [watch]),
+    () => parameters.get("osfs.condensation.pressureHpa"));
+  const humidityPercent = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.relativeHumidityWater", listener), [watch]),
+    () => parameters.get("osfs.condensation.relativeHumidityWater"));
+  const manualAtmosphere = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.manualAtmosphere", listener), [watch]),
+    () => parameters.get("osfs.condensation.manualAtmosphere"));
+  const aerodynamicEnabled = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.aerodynamicEnabled", listener), [watch]),
+    () => parameters.get("osfs.condensation.aerodynamicEnabled"));
+  const contrailsEnabled = useSyncExternalStore(useCallback(listener => watch("osfs.condensation.contrailsEnabled", listener), [watch]),
+    () => parameters.get("osfs.condensation.contrailsEnabled"));
+  const liveAir = snapshot.condensationAir;
+  const usingLiveAir = !manualAtmosphere && liveAir && Number.isFinite(liveAir.temperatureKelvin) && liveAir.temperatureKelvin >= 160
+    && Number.isFinite(liveAir.pressurePascal) && liveAir.pressurePascal > 0;
+  const temperatureKelvin = usingLiveAir ? liveAir.temperatureKelvin : temperatureC + 273.15;
+  const pressurePascal = usingLiveAir ? liveAir.pressurePascal : pressureHpa * 100;
+  const relativeHumidityWater = humidityPercent / 100;
+  const atmosphere: CondensationAtmosphere = { temperatureKelvin, pressurePascal, relativeHumidityWater };
+  const width = 560, height = 310, left = 46, right = 14, top = 18, bottom = 40;
+  const plotWidth = width - left - right, plotHeight = height - top - bottom;
+  const x = (celsius: number) => left + (celsius + 60) / 95 * plotWidth;
+  const y = (rh: number) => top + (1 - Math.min(1.5, Math.max(0, rh)) / 1.5) * plotHeight;
+  const aeroPoints: string[] = [], contrailPoints: string[] = [], persistencePoints: string[] = [];
+  const selectedTemperature = temperatureKelvin - 273.15;
+  for (let index = 0; index <= 64; index++) {
+    const celsius = -60 + 95 * index / 64;
+    const temperature = celsius + 273.15;
+    const expansion = evaluateAerodynamicExpansion({ temperatureKelvin: temperature, pressurePascal,
+      relativeHumidityWater: 1 }, 0.72, 0);
+    aeroPoints.push(`${index ? "L" : "M"}${x(celsius).toFixed(1)},${y(expansion.thresholdRelativeHumidityWater * 100).toFixed(1)}`);
+    let lower = 0, upper = 1.5;
+    for (let iteration = 0; iteration < 12; iteration++) {
+      const middle = (lower + upper) * 0.5;
+      const result = evaluateContrailFormation({ temperatureKelvin: temperature, pressurePascal,
+        relativeHumidityWater: middle }, undefined, 0);
+      if (result.formation >= 1) upper = middle; else lower = middle;
+    }
+    contrailPoints.push(`${index ? "L" : "M"}${x(celsius).toFixed(1)},${y(upper * 100).toFixed(1)}`);
+    const waterSaturation = saturationVaporPressureWaterPa(temperature);
+    const iceSaturation = saturationVaporPressureIcePa(temperature);
+    const persistenceRh = waterSaturation > 0 ? iceSaturation / waterSaturation * 100 : 150;
+    persistencePoints.push(`${index ? "L" : "M"}${x(celsius).toFixed(1)},${y(persistenceRh).toFixed(1)}`);
+  }
+  const localExpansion = evaluateAerodynamicExpansion(atmosphere, 0.72, mode === "gameplay" ? 0.16 : 0);
+  const contrail = evaluateContrailFormation(atmosphere, undefined, mode === "gameplay" ? 0.16 : 0);
+  const liveStatus = localExpansion.onset > 0 && aerodynamicEnabled
+    ? "Airframe condensation conditions met"
+    : contrail.formation > 0 && contrailsEnabled
+      ? contrail.persistenceEligible ? "Exhaust trail may persist" : "Exhaust trail may form and fade"
+      : "No modeled condensation at these conditions";
+  const markerX = x(selectedTemperature), markerY = y(humidityPercent);
+  const grid = [-60, -40, -20, 0, 20, 35];
+  return <div className="flight-panel__content">
+    <ParameterSection settings={settings} tab="atmosphere" section="conditions" />
+    <fieldset className="flight-panel__fieldset">
+      <legend>Formation conditions</legend>
+      <p className="flight-panel__hint">{liveStatus}. {mode === "gameplay" ? "Gameplay visibility softens the displayed threshold." : "Realistic threshold is at saturation."}</p>
+      <p className="flight-panel__hint">{usingLiveAir ? "Live temperature and pressure" : "Manual temperature and pressure"} · {selectedTemperature.toFixed(0)} °C · {(pressurePascal / 100).toFixed(0)} hPa · {humidityPercent.toFixed(0)}% manual RH over water</p>
+      <svg style={{ width: "100%", height: "auto", display: "block" }} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Temperature and relative humidity phase graph showing aerodynamic condensation, exhaust contrail formation, and ice-persistent conditions">
+        <rect x={left} y={top} width={plotWidth} height={plotHeight} fill="rgba(12,25,39,.42)" />
+        {grid.map(value => <g key={value}><line x1={x(value)} x2={x(value)} y1={top} y2={top + plotHeight} stroke="rgba(255,255,255,.12)" />
+          <text x={x(value)} y={height - 18} textAnchor="middle" fill="currentColor" fontSize="11">{value}°</text></g>)}
+        {[0, 50, 100, 150].map(value => <g key={value}><line x1={left} x2={left + plotWidth} y1={y(value)} y2={y(value)} stroke="rgba(255,255,255,.12)" />
+          <text x={left - 7} y={y(value) + 4} textAnchor="end" fill="currentColor" fontSize="11">{value}%</text></g>)}
+        <path d={aeroPoints.join(" ")} fill="none" stroke="#7dd3fc" strokeWidth="2.5" />
+        <path d={contrailPoints.join(" ")} fill="none" stroke="#fbbf24" strokeWidth="2.5" />
+        <path d={persistencePoints.join(" ")} fill="none" stroke="#c4b5fd" strokeWidth="2" strokeDasharray="5 4" />
+        <line x1={markerX} x2={markerX} y1={top} y2={top + plotHeight} stroke="#fff" strokeDasharray="3 4" />
+        <circle cx={markerX} cy={markerY} r="6" fill="#fff" stroke="#142536" strokeWidth="2" />
+        <text x={left + plotWidth / 2} y={height - 2} textAnchor="middle" fill="currentColor" fontSize="12">Ambient temperature (°C)</text>
+        <text transform={`translate(13 ${top + plotHeight / 2}) rotate(-90)`} textAnchor="middle" fill="currentColor" fontSize="12">Relative humidity over water</text>
+      </svg>
+      <div className="flight-panel__hint" aria-label="Graph legend">
+        <span style={{ color: "#7dd3fc" }}>━ Airframe expansion</span> · <span style={{ color: "#fbbf24" }}>━ Exhaust formation</span> · <span style={{ color: "#c4b5fd" }}>┄ Ice-persistent air</span>
+      </div>
+      <p className="flight-panel__hint">Airframe curve is a generic wing suction slice at a 0.72 pressure ratio. The Realistic aerodynamic boundary is nearly pressure-independent in this reduced model. Exhaust formation depends on pressure; persistence uses ice-relative humidity.</p>
+    </fieldset>
+  </div>;
 }
 
 /**
@@ -886,8 +1017,8 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
     <SectionFactory.Provider value={props.createSection ?? createParameterSection}><ParameterSettings.Provider value={props.settings}>
       <WindowOverlay<FlightPanelTab>
         overlayApiRef={props.overlayApiRef}
-        overviewTab={props.overviewTab}
         mapTab={props.mapTab}
+        basemapTab={props.basemapTab}
         rendererTab={props.rendererTab}
         skyTab={props.skyTab}
         timeTab={props.timeTab}
@@ -910,6 +1041,7 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
         locationDraft={props.location?.draft}
         locationSearchSection={props.locationSearchSection}
         additionalTabs={additionalTabs}
+        searchEntries={FLIGHT_SEARCH_ENTRIES}
         onBeforeCloseTab={(tabId) => {
           if (tabId !== "logging") return;
           if (!allowCloseLoggingTab(props.flightRecorder)) return false;
@@ -989,6 +1121,7 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
                 : tabId === "sound" ? <ParameterSection settings={props.settings} tab="sound" section="sound" covers={SOUND_PANEL_PARAMETER_IDS}>
                   <SoundSettingsPanel state={props.snapshot.sound} onAction={props.onSoundAction} />
                 </ParameterSection>
+                : tabId === "atmosphere" ? <CondensationPanel parameters={props.parameters} settings={props.settings} snapshot={props.snapshot} />
                 : tabId === "exhaust" ? <div className="flight-panel__content">
                   <fieldset className="flight-panel__fieldset">
                     <legend>{props.settings.getSectionTitle("exhaust", "gas")}</legend>
@@ -1018,6 +1151,7 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
                   <ParameterSection settings={props.settings} tab="engine" section="test" />
                 </EngineDetailsHost>
                 : tabId === "gforces" ? <div className="flight-panel__content">
+                  <LocalAccelerationRow reading={props.snapshot.localAcceleration} />
                   <ParameterSection settings={props.settings} tab="gforces" section="indicator" />
                   <ParameterSection settings={props.settings} tab="gforces" section="pilot" afterControls>
                     <GResponsePreview parameters={props.parameters} />

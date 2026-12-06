@@ -1,8 +1,8 @@
 # How JSBSim runs in the browser
 
-0SFS consumes a packaged WASM build from `Felipegalind0/jsbsim/wasm`.
+0SFS consumes a packaged WASM build from `0sfs/jsbsim/wasm`.
 Native engine code and the JavaScript/TypeScript SDK now share the canonical
-`Felipegalind0/jsbsim` checkout and revision. Native changes belong in `src/`;
+`0sfs/jsbsim` checkout and revision. Native changes belong in `src/`;
 bindings, native lifetime, generic diagnostics and SDK build tooling belong in
 `wasm/`. 0SFS owns aircraft data, initial conditions, controls and scheduling.
 FOSS Earth remains the separate terrain/rendering dependency.
@@ -292,7 +292,7 @@ tarball in place: a changed candidate requires an explicit dependency update
 and new acceptance evidence. FOSS Earth still uses `file:../foss-earth`; its
 checkout/build remains necessary, and it does not acquire a JSBSim dependency.
 
-Build engine or SDK changes from `/Users/felg/gh/Felipegalind0/jsbsim` on
+Build engine or SDK changes from `/Users/felg/gh/0sfs/jsbsim` on
 `master`. New work branches from there, and the checkout returns to `master`
 when the branch's work is done. The original `integration` branch is
 the preserved pre-import reference, not the development tip. The PR branches
@@ -828,7 +828,7 @@ parameters were changed. Reproduce the controlled comparison with
 
 Use the canonical repositories and ordinary branches:
 
-- Native engine and WASM SDK: `/Users/felg/gh/Felipegalind0/jsbsim` (`src/` and `wasm/`).
+- Native engine and WASM SDK: `/Users/felg/gh/0sfs/jsbsim` (`src/` and `wasm/`).
 - App/aircraft/evidence: `/Users/felg/gh/0sfs`.
 - Reusable terrain/rendering: `/Users/felg/gh/foss-earth`.
 

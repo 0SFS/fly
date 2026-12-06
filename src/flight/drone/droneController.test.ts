@@ -230,6 +230,37 @@ describe("drone arming and stepping", () => {
     expect(flight.vn).toBeCloseTo(0); expect(flight.ve).toBeCloseTo(0); expect(flight.vd).toBeCloseTo(0);
     expect(flight.mode).toBe(CONTROL.MODE_STOPPED);
   });
+  it("resets to a hover anchored at the next sample, even while still moving", () => {
+    sample.onGround = false;
+    const controller = createDroneController(profile);
+    for (let i = 0; i < 10; i++) step(controller, { pitch: 1, gimbalPitchDeg: -90 });
+    expect(controller.gimbalDeg()).toBeLessThan(-10);
+    controller.resetHover();
+    expect(model.reset).toHaveBeenCalledOnce();
+    expect(controller.gimbalDeg()).toBe(0);
+    sample.vn = 3;
+    expect(step(controller).armed).toBe(true);
+    // Without the reset, a moving aircraft brakes first and holds where it stops.
+    sample.latDeg = 45 + 2 / 111320; sample.altM = 102;
+    step(controller);
+    expect(lastFlight().vn).toBeCloseTo(-1.2);
+    expect(lastFlight().vd).toBeCloseTo(1.2);
+    expect(lastFlight().mode).toBe(CONTROL.MODE_FLYING);
+  });
+  it("keeps a hover reset requested before binding, and keeps a grounded aircraft disarmed", () => {
+    const airborne = createDroneController(profile);
+    airborne.resetHover();
+    sample.onGround = false; sample.vn = 2;
+    expect(step(airborne).armed).toBe(true);
+    sample.latDeg = 45 + 1 / 111320;
+    step(airborne);
+    expect(lastFlight().vn).toBeCloseTo(-.6);
+    const grounded = createDroneController(profile);
+    grounded.resetHover();
+    sample.onGround = true;
+    expect(step(grounded).armed).toBe(false);
+    expect(lastFlight().mode).toBe(CONTROL.MODE_STOPPED);
+  });
   it("throws the 120 Hz guard once and skips subsequent wrong-rate steps", () => {
     const controller = createDroneController(profile);
     expect(() => controller.step(sdk, hover, 1 / 60, 0)).toThrow("The drone controller steps at 120 Hz.");

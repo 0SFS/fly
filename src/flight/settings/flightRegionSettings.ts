@@ -5,7 +5,7 @@ const number = <T extends string>(id: T, label: string, value: number, unit: "m"
   kind: "number", unit, default: value, step: unit === "none" ? 1 : 0.1,
   bounds: () => ({ min, max, reason: "Supported aircraft streaming range" }),
   defaultReason: "Initial drone/plane tuning; not a measured collision-safety guarantee.",
-  home: { tab: "map", section: "detail", level: "main" },
+  home: { tab: "basemap", section: "detail", level: "main" },
   appliesLive: true, source: "src/flight/flightRegion.ts",
 } as const);
 
@@ -40,7 +40,7 @@ export const FLIGHT_REGION_PARAMETERS = [
     ],
     default: "preparing",
     defaultReason: "Shows why a spawn waits, and goes once the aircraft is flying.",
-    home: { tab: "map", section: "detail", level: "main" },
+    home: { tab: "basemap", section: "detail", level: "main" },
     appliesLive: true, source: "src/flight/flightRegionPreparation.ts",
   },
 ] as const satisfies readonly ParameterSpec[];

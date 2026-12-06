@@ -26,7 +26,6 @@ export type FlightHudLayout = "compact" | "classic";
 export interface FlightHudOptions {
   drone?: boolean;
   capabilities?: ControlCapabilities;
-  onEngineDetails?(): void;
   /** Physical actuator positions; absent readings never stand in for a command. */
   getActualControls?(): ActualControlPositions;
   onGearChange(down: boolean): void;
@@ -280,7 +279,7 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
         </div>
         ${options.drone ? '<div class="flight-hud__engine-stick" data-control="climb-yaw" role="button" tabindex="0" data-takes-keys="ArrowLeft ArrowRight ArrowUp ArrowDown" aria-label="Climb and yaw control. Drag up to climb, down to descend, left or right to yaw. Release to hold.">' : ""}
         <div class="flight-hud__engine" data-slot="engine"></div>
-        ${options.drone ? '<span class="flight-hud__engine-stick-marker" aria-hidden="true"></span><span class="flight-hud__engine-stick-label">CLIMB / YAW</span></div><button type="button" class="flight-hud__engine-details" data-control="engine-details" aria-label="Open quadcopter engine details">Engines</button>' : ""}
+        ${options.drone ? '<span class="flight-hud__engine-stick-marker" aria-hidden="true"></span><span class="flight-hud__engine-stick-label">CLIMB / YAW</span></div>' : ""}
         <div class="flight-hud__throttle">
           <div class="flight-hud__slider-control flight-hud__slider-control--throttle"></div>
           ${options.vtolConversion ? `
@@ -298,7 +297,6 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
   const pad = root.querySelector<HTMLElement>(".flight-hud__attitude");
   const enginePad = root.querySelector<HTMLElement>(".flight-hud__engine-stick");
   const engineMarker = root.querySelector<HTMLElement>(".flight-hud__engine-stick-marker");
-  const engineDetails = root.querySelector<HTMLButtonElement>('[data-control="engine-details"]');
   const iasEl = root.querySelector<HTMLElement>('[data-metric="ias"]');
   const hdgEl = root.querySelector<HTMLElement>('[data-metric="hdg"]');
   const vsEl = root.querySelector<HTMLElement>('[data-metric="vs"]');
@@ -542,9 +540,6 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
       options.climbRate?.onChange(-stickResponse(y));
     },
   }) : null;
-  const onEngineDetails = (): void => options.onEngineDetails?.();
-  engineDetails?.addEventListener("click", onEngineDetails);
-
   // Pointers down on a flight control, wherever they are lifted.
   const heldPointers = new Set<number>();
   const controlGroups = [...root.querySelectorAll<HTMLElement>(".flight-hud__attitude-cluster, .flight-hud__yaw-throttle")];
@@ -761,7 +756,6 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
       stick.destroy();
       engineStick?.destroy();
       heldPointers.clear();
-      engineDetails?.removeEventListener("click", onEngineDetails);
       releaseRudder();
       gearButton.removeEventListener("click", onGearClick);
       pitchAutoTrimButton.removeEventListener("click", onPitchAutoTrimClick);

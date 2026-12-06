@@ -1,4 +1,4 @@
-import { checkChoice, createChoiceGroup, createHelpTooltip, createIconButton } from "@foss-earth/ui/browser";
+import { checkChoice, createChoiceGroup, createHelpTooltip, createIconButton } from "@g-ai/ui";
 import { createSensorPreviewRig, type SensorPreviewRig } from "@0sfs/drone-camera/sensorFrame";
 import type { CameraPreview, CameraPreviewOptions } from "@0sfs/mods/cameraPreview";
 import type { UniversalCamera } from "@babylonjs/core";

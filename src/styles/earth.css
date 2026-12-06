@@ -7,11 +7,11 @@
  * sheets are left out, as the old flight never had them. Windowing and the input
  * mode sheet are imported where the flight builds them.
  */
-@import "@foss-earth/ui/styles.css";
-@import "@foss-earth/ui/status.css";
-@import "@foss-earth/ui/log.css";
-@import "@foss-earth/ui/mesh-inspector.css";
-@import "@foss-earth/ui/dial.css";
+@import "@g-ai/3d-ui/styles.css";
+@import "@g-ai/3d-ui/status.css";
+@import "@g-ai/3d-ui/log.css";
+@import "@g-ai/3d-ui/mesh-inspector.css";
+@import "@g-ai/ui/dial.css";
 @import "@foss-earth/toolbar/styles.css";
 @import "@foss-earth/renderer/frame-budget.css";
 @import "@foss-earth/engine/map.css";
@@ -19,7 +19,7 @@
 @import "@foss-earth/engine/location.css";
 @import "@foss-earth/sky/styles.css";
 @import "@foss-earth/about/panel.css";
-@import "@foss-earth/ui/theme.css";
+@import "@g-ai/3d-ui/theme.css";
 
 /*
  * The page itself never scrolls past its ends: a sideways swipe that reached

@@ -1,14 +1,15 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
-import { execSync } from 'node:child_process'
+import { sourceIdentity } from '@g-ai/versioning'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { defaultClientConditions, defaultServerConditions, type Plugin } from 'vite'
 import { babylonBarrels, babylonShaderChunks, builtFrom, crossOriginIsolation, deployedIsolation, headsetEmulator, localSource, networkHttps } from 'foss-earth/vite'
-import { appFiles, bootTerminal, browserRecovery, testPlans } from '@foss-earth/ui/vite'
+import { appFiles, bootTerminal, browserRecovery, testPlans } from '@g-ai/3d-ui/vite'
 import { findLanAddress } from './scripts/dev-lan.mjs'
 import { linkPackPublicFiles } from './scripts/link-packs.mjs'
 import { pageHtmlFor } from './scripts/pages-html.mjs'
+import { droneSimBridge } from './scripts/drone-sim-bridge.mjs'
 
 /**
  * Serves these mod checkouts at /dev-mods/<repo>/ for `local:0SFS/<repo>` sources,
@@ -143,26 +144,7 @@ const repositoryName = process.env.GITHUB_REPOSITORY?.split('/')[1]
 const isRootPagesSite = repositoryName?.endsWith('.github.io') ?? false
 const base = process.env.GITHUB_ACTIONS && repositoryName && !isRootPagesSite ? `/${repositoryName}/` : '/'
 
-function getGitOutput(command: string): string | null {
-  try {
-    return execSync(command, { encoding: 'utf8' }).trim()
-  } catch {
-    return null
-  }
-}
-
-function getRepositorySlug(): string {
-  const envRepository = process.env.GITHUB_REPOSITORY?.trim()
-  if (envRepository) return envRepository
-
-  const remoteUrl = getGitOutput('git config --get remote.origin.url') ?? ''
-  const githubMatch = remoteUrl.match(/github\.com[:/]([^/]+\/[^/]+)$/)
-  return githubMatch?.[1].replace(/\.git$/, '') ?? ''
-}
-
-const sourceCommit = getGitOutput('git rev-parse --short=12 HEAD') ?? 'unknown'
-const sourceDirty = Boolean(getGitOutput('git status --short'))
-const sourceVersion = `${sourceCommit}${sourceDirty ? '-dirty' : ''}`
+const source = sourceIdentity(process.cwd(), process.env.GITHUB_REPOSITORY)
 
 /**
  * Tells the page which address other devices can reach this dev server on.
@@ -238,7 +220,7 @@ export default defineConfig({
   server: {
     port: 7470,
     strictPort: true,
-    fs: { allow: ['.', '..', '../../foss-earth', '../../Felipegalind0/gamepad-tools'] },
+    fs: { allow: ['.', '..', '../../foss-earth', '../../g-ai', '../../Felipegalind0/gamepad-tools'] },
     // `scripts/dev-lan.mjs` supplies these so a phone gets a secure context on
     // the LAN; `crypto.randomUUID` and the wake lock need one. Plain `npm run
     // dev` uses the shared networkHttps certificate instead.
@@ -248,7 +230,7 @@ export default defineConfig({
   },
   preview: { port: 7470, strictPort: true },
   resolve: {
-    dedupe: ['@babylonjs/core', '@babylonjs/loaders', '3d-tiles-renderer', 'react', 'react-dom'],
+    dedupe: ['@babylonjs/core', '@babylonjs/loaders', '3d-tiles-renderer', '@g-ai/3d-ui', '@g-ai/ui', 'react', 'react-dom'],
     // FOSS Earth is linked from its checkout beside this organization's and used from
     // source, as its own app uses its libraries: "source" selects their TypeScript
     // entry points, and localSource() watches them and shares Earth's node_modules.
@@ -298,8 +280,8 @@ export default defineConfig({
   assetsInclude: ['**/*.wasm'],
   define: {
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
-    __SOURCE_VERSION__: JSON.stringify(sourceVersion),
-    __REPOSITORY_SLUG__: JSON.stringify(getRepositorySlug()),
+    __SOURCE_VERSION__: JSON.stringify(source.sourceVersion),
+    __REPOSITORY_SLUG__: JSON.stringify(source.repository),
   },
   // Each page says what it is built from, for the About tab, which /fly/ and /rc/ copy with it.
   // The flight loads the globe lazily, so Babylon's shaders would otherwise be hundreds of chunks.
@@ -308,6 +290,8 @@ export default defineConfig({
   plugins: [
     // Off unless FOSS_EARTH_ISOLATION asks: a threaded WebAssembly core needs an isolated page.
     crossOriginIsolation(),
+    // Opt-in loopback dev bridge for external drone automation (OSFS_DRONE_SIM_BRIDGE=1).
+    droneSimBridge(),
     // Dev defaults to LAN HTTPS and prints a QR for the flight page.
     networkHttps({ path: "/fly/" }),
     // GitHub Pages sends no such headers, so in a build a service worker adds them, and each page, /fly/ and /rc/
@@ -354,6 +338,6 @@ export default defineConfig({
       '../sound/benchmarks/**/*.{test,spec}.{ts,tsx,js,mjs}',
       ...linkedPackageTests(),
     ],
-    server: { deps: { inline: [/3d-tiles-renderer\//, /foss-earth\//, /@foss-earth\//, /@felipegalind0\/gamepad-tools\//, /@0sfs\//] } },
+    server: { deps: { inline: [/3d-tiles-renderer\//, /foss-earth\//, /@foss-earth\//, /@?g-ai\//, /@felipegalind0\/gamepad-tools\//, /@0sfs\//] } },
   },
 })

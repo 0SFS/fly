@@ -120,6 +120,15 @@ describe("flight parameter catalogue", () => {
     }
   });
 
+  it("keeps the engine spool diagram on the Engine tab until the flight view asks for it", () => {
+    const settings = createSettingsRegistry({ storage: null });
+    settings.register(OSFS_PARAMETERS);
+    expect(settings.get("osfs.engineMonitor.showOn")).toBe("engine-tab");
+    expect(settings.inspect("osfs.engineMonitor.showOn").spec.home).toMatchObject({ tab: "engine", section: "engine" });
+    expect(settings.set("osfs.engineMonitor.showOn", "fly-ui")).toEqual({ ok: true });
+    expect(settings.set("osfs.engineMonitor.showOn", "hud").ok).toBe(false);
+  });
+
   it("exposes bounded history metric and storage budgets independently of hidden capture", () => {
     const settings = createSettingsRegistry({ storage: null });
     settings.register(OSFS_PARAMETERS);

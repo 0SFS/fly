@@ -1,6 +1,6 @@
 /**
  * The cockpit's touchscreen. By default it shows the flight's own interface,
- * as the chase view does: a copy of the page (@foss-earth/ui's DOM mirror)
+ * as the chase view does: a copy of the page (@g-ai/3d-ui's DOM mirror)
  * drawn into a texture on a second, transparent face just in front of the
  * model's screen, which itself shows black or, by choice, the chase camera's
  * view drawn again for it. A tap on it presses what is there on the page. The
@@ -35,7 +35,7 @@ import {
   type Node,
   type Scene,
 } from "@babylonjs/core";
-import { createDomMirror, createDomPointer, type DomMirror, type DomPointer, type MirrorRect } from "@foss-earth/ui/browser";
+import { createDomMirror, createDomPointer, type DomMirror, type DomPointer, type MirrorRect } from "@g-ai/3d-ui/browser";
 
 export type CockpitScreenContent = "flight" | "aircraft";
 export type CockpitScreenBackground = "black" | "chase";

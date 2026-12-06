@@ -1,4 +1,4 @@
-import { noteCanvasDrawn } from "@foss-earth/ui/browser";
+import { noteCanvasDrawn } from "@g-ai/3d-ui/browser";
 import { INSTRUMENT_STICK_HALF_SHARE } from "@0sfs/controls/centeredStick";
 import type { FrameProfiler } from "foss-earth/perf";
 import {
