@@ -246,6 +246,10 @@ export interface FlightControlPanelOptions {
   mapTab?: HTMLElement;
   /** The shared Basemap tab's contents, from `createMapSourcePanel`. */
   basemapTab: HTMLElement;
+  /** The shared Layers tab's contents, from `createLayersPanel`. */
+  layersTab?: HTMLElement;
+  /** The shared Ocean tab's contents, from `createOceanPanel`. */
+  oceanTab?: HTMLElement;
   /** The shared Renderer tab's contents, from `createRendererPanel`. */
   rendererTab: HTMLElement;
   /** The shared Sky tab's contents, from `createSkyPanel`: where the Sun is, the atmosphere, the ground under it and exposure. */
@@ -1019,6 +1023,8 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
         overlayApiRef={props.overlayApiRef}
         mapTab={props.mapTab}
         basemapTab={props.basemapTab}
+        layersTab={props.layersTab}
+        oceanTab={props.oceanTab}
         rendererTab={props.rendererTab}
         skyTab={props.skyTab}
         timeTab={props.timeTab}

@@ -100,6 +100,8 @@ import {
   RASTER_BASE_MAP_SOURCES,
   TERRAIN_SOURCES,
   resolveMapRuntimeConfig,
+  resolveRasterBaseMapSource,
+  resolveTerrainSource,
   setMapSourcePreference,
   setTerrainSourcePreference,
   type BabylonRuntime,
@@ -305,8 +307,11 @@ import {
   createDiagnosticsSection,
   createGameLog,
   createMapDetailController,
+  createLayersPanel,
   createMapSourcePanel,
+  createOceanPanel,
   createOverviewMap,
+  createRetiredSourceDialog,
   createPresetsSection,
   createRendererPanel,
   reportRendererStart,
@@ -3764,9 +3769,47 @@ async function createFlightSimSession(
   const mapGround = (status: Pick<BabylonRuntime["status"], "mode" | "terrainSource">): string | null =>
     status.mode === "raster-basemap" ? `raster:${status.terrainSource?.id ?? ""}`
       : status.mode === "google-tiles" ? "google" : null;
+  const retiredSourceDialog = createRetiredSourceDialog(rootElement, {
+    document,
+    onSwitch: retired => {
+      const replacementId = retired.replacementId;
+      if (!replacementId) return;
+      if (retired.kind === "basemap") {
+        setMapSourcePreference(replacementId, settings);
+        runtime.setMapSource(resolveRasterBaseMapSource(replacementId));
+      } else if (retired.kind === "elevation") {
+        setTerrainSourcePreference(replacementId, settings);
+        runtime.setTerrainSource(resolveTerrainSource(replacementId));
+      } else {
+        if (settings.has("vector.provider")) settings.set("vector.provider", replacementId);
+        runtime.setVectorProvider?.(replacementId);
+      }
+      log.print({
+        text: `Switched ${retired.kind} from ${retired.sourceLabel} to ${retired.replacementLabel ?? replacementId}.`,
+        tone: "info",
+      });
+    },
+  });
+  stopWatching.push(() => retiredSourceDialog.destroy());
+  stopWatching.push(settings.subscribe(changed => {
+    if (changed.has("map.source.basemap")) {
+      const next = settings.get("map.source.basemap");
+      if (typeof next === "string" && next !== "google") retiredSourceDialog.clearDismissal("basemap", next);
+    }
+    if (changed.has("map.source.terrain")) {
+      const next = settings.get("map.source.terrain");
+      if (typeof next === "string") retiredSourceDialog.clearDismissal("elevation", next);
+    }
+    if (changed.has("vector.provider")) {
+      const next = settings.get("vector.provider");
+      if (typeof next === "string") retiredSourceDialog.clearDismissal("vector", next);
+    }
+  }));
+  retiredSourceDialog.update(runtime.status.retiredSource ?? null);
   let preparedGround = mapGround(runtime.status);
   stopWatching.push(runtime.subscribeStatus(status => {
     mapPanel.update(status);
+    retiredSourceDialog.update(status.retiredSource ?? null);
     const ground = mapGround(status);
     if (ground === null || ground === preparedGround) return;
     preparedGround = ground;
@@ -3787,14 +3830,20 @@ async function createFlightSimSession(
     terrainSources: TERRAIN_SOURCES,
     // Saving a choice switches the map: the runtime follows map.source.*.
     onMapSourceChange: selected => {
+      if (selected !== "google") retiredSourceDialog.clearDismissal("basemap", selected);
       const unchanged = settings.get("map.source.basemap") === selected;
       setMapSourcePreference(selected, settings);
       // Automatic recovery preserves the Google preference. Reselecting that
       // same preference must still start a fresh attempt at the provider.
       if (unchanged && selected === "google") runtime.setMapSource("google");
     },
-    onTerrainSourceChange: selected => setTerrainSourcePreference(selected, settings),
+    onTerrainSourceChange: selected => {
+      retiredSourceDialog.clearDismissal("elevation", selected);
+      setTerrainSourcePreference(selected, settings);
+    },
   });
+  const layersPanel = createLayersPanel({ document, settings });
+  const oceanPanel = createOceanPanel({ document, ui: ui.publicUi, refresh: ui.refresh, panelStorage: ui.storage, settings });
   // The map of the view is the shared one. The predicted path is this flight's,
   // so another app that mounts the same map does not load it.
   const overviewMap = createOverviewMap({
@@ -4136,6 +4185,8 @@ async function createFlightSimSession(
     meshInspector,
     mapTab: overviewMap.element,
     basemapTab: mapPanel.element,
+    layersTab: layersPanel.element,
+    oceanTab: oceanPanel.element,
     rendererTab: rendererPanel.element,
     skyTab: skyPanel.element,
     timeTab: timePanel.element,
@@ -5164,6 +5215,8 @@ async function createFlightSimSession(
       for (const { handle } of interfaceParameterSections) handle.destroy();
       toolbarParameters.destroy();
       mapPanel.destroy();
+      layersPanel.destroy();
+      oceanPanel.destroy();
       overviewMap.destroy();
       disconnectMapDetail();
       mapDetail?.dispose();
