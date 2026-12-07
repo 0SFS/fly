@@ -45,10 +45,30 @@ export async function writeFlightProfileArtifact(root, file, contents) {
   await writeFile(file, contents, { flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW });
 }
 
+export const FLIGHT_PROFILE_ROUTES = ["cruise", "low", "coastal"];
+// The runs choose the attitude indicator; keys stay in the environment.
+const RUN_OWNED_SETTINGS = new Set(["osfs.renderer.attitudeIndicator"]);
+
+/** `--set=id=value`, repeatable: one setting for every run's visit, through the app's `set.` query. */
+function flightProfileSettings(argv) {
+  const settings = {};
+  for (const value of argv.filter(item => item.startsWith("--set="))) {
+    const pair = value.slice("--set=".length), split = pair.indexOf("=");
+    const id = split > 0 ? pair.slice(0, split) : "", setting = split > 0 ? pair.slice(split + 1) : "";
+    if (!/^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+$/.test(id)) throw new Error("--set needs id=value with a dotted setting id.");
+    if (/key|token|password|secret|session/i.test(id)) throw new Error(`--set cannot carry credentials (${id}); keys come only from the environment.`);
+    if (RUN_OWNED_SETTINGS.has(id)) throw new Error(`--set cannot change ${id}; choose it with --runs.`);
+    if (Object.hasOwn(settings, id)) throw new Error(`--set repeats ${id}.`);
+    if (!setting || setting.length > 200 || /[\u0000-\u001f]/.test(setting)) throw new Error(`--set ${id} needs a short, printable value.`);
+    settings[id] = setting;
+  }
+  return settings;
+}
+
 export function flightProfileOptions(argv) {
   const arg = (name, fallback) => argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
   const route = arg("route", null);
-  if (route !== null && route !== "cruise" && route !== "low") throw new Error("--route must be cruise or low.");
+  if (route !== null && !FLIGHT_PROFILE_ROUTES.includes(route)) throw new Error(`--route must be ${FLIGHT_PROFILE_ROUTES.join(", ")}.`);
   const positive = (name, fallback, allowZero = false) => {
     const value = Number(arg(name, fallback));
     if (!Number.isFinite(value) || (allowZero ? value < 0 : value <= 0)) throw new Error(`--${name} must be a finite ${allowZero ? "non-negative" : "positive"} number.`);
@@ -67,6 +87,7 @@ export function flightProfileOptions(argv) {
   return { route, headed: !argv.includes("--headless") && (Boolean(route) || argv.includes("--headed")),
     seconds: route ? 180 : positive("seconds", "10"), settleSeconds: route ? 0 : positive("settle", "5", true),
     timeoutSeconds: positive("timeout", "600"), cpuThrottle, traceFrames, glCounts, timeline,
+    settings: flightProfileSettings(argv),
   };
 }
 

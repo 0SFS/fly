@@ -58,7 +58,7 @@ async function simulate(id: BenchmarkRouteId, initialAirspeedKts = 110) {
 }
 
 describe("W0 route altitude hold with the installed C172 physics", () => {
-  it.each([["low", 110], ["cruise", 110], ["low", 100], ["low", 120]] as const)("keeps %s at an initial %s kt inside the tracking limits for all 180 simulated seconds", async (id, airspeed) => {
+  it.each([["low", 110], ["cruise", 110], ["coastal", 110], ["low", 100], ["low", 120]] as const)("keeps %s at an initial %s kt inside the tracking limits for all 180 simulated seconds", async (id, airspeed) => {
     const result = await simulate(id, airspeed);
     console.info(JSON.stringify({ route: id, initialAirspeedKts: airspeed, maxAltitudeErrorMeters: result.maxAltitudeErrorMeters,
       maxHeadingErrorDeg: result.maxHeadingErrorDeg, finalAltitudeErrorMeters: result.samples.at(-1)!.altitudeMslMeters - result.targetAltitudeMslMeters }));

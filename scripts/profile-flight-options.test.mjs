@@ -5,9 +5,10 @@ import path from "node:path";
 import { assertFlightProfilePath, flightGoogleKey, flightProfileOptions, redactFlightProfile } from "./profile-flight-options.mjs";
 
 test("routes default to headed 180s; ordinary profiles keep existing defaults", () => {
-  const attribution = { cpuThrottle: 1, traceFrames: 0, glCounts: false, timeline: false };
+  const attribution = { cpuThrottle: 1, traceFrames: 0, glCounts: false, timeline: false, settings: {} };
   assert.deepEqual(flightProfileOptions([]), { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600, ...attribution });
   assert.deepEqual(flightProfileOptions(["--route=low"]), { route: "low", headed: true, seconds: 180, settleSeconds: 0, timeoutSeconds: 600, ...attribution });
+  assert.deepEqual(flightProfileOptions(["--route=coastal"]), { route: "coastal", headed: true, seconds: 180, settleSeconds: 0, timeoutSeconds: 600, ...attribution });
   assert.equal(flightProfileOptions(["--route=cruise", "--headless"]).headed, false);
   assert.deepEqual(flightProfileOptions(["--build-only"]), flightProfileOptions([]));
   for (const args of [["--route=bad"], ["--seconds=NaN"], ["--timeout=0"], ["--headed", "--headless"], ["--route=low", "--seconds=10"], ["--build-only", "--no-build"]]) {
@@ -17,12 +18,25 @@ test("routes default to headed 180s; ordinary profiles keep existing defaults", 
 
 test("attribution options: throttle, per-frame trace, GL call counts and a DevTools timeline", () => {
   assert.deepEqual(flightProfileOptions(["--cpu-throttle=4", "--trace-frames=1200", "--gl-counts", "--timeline"]),
-    { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600, cpuThrottle: 4, traceFrames: 1200, glCounts: true, timeline: true });
+    { route: null, headed: false, seconds: 10, settleSeconds: 5, timeoutSeconds: 600, cpuThrottle: 4, traceFrames: 1200, glCounts: true, timeline: true, settings: {} });
   assert.equal(flightProfileOptions(["--route=low", "--trace-frames=600"]).traceFrames, 600);
   for (const args of [["--cpu-throttle=0.5"], ["--cpu-throttle=NaN"], ["--trace-frames=-1"], ["--trace-frames=1.5"],
     ["--route=low", "--gl-counts"], ["--route=cruise", "--timeline"]]) {
     assert.throws(() => flightProfileOptions(args));
   }
+});
+
+test("--set passes visit settings for comparisons, never credentials or run-owned choices", () => {
+  assert.deepEqual(flightProfileOptions(["--route=coastal", "--set=sky.atmosphere.aerialPerspective=off", "--set=map.ocean=flat"]).settings,
+    { "sky.atmosphere.aerialPerspective": "off", "map.ocean": "flat" });
+  assert.deepEqual(flightProfileOptions(["--set=map.ocean.coastBufferMeters=5000"]).settings, { "map.ocean.coastBufferMeters": "5000" });
+  for (const args of [["--set=map.ocean"], ["--set==flat"], ["--set=ocean=flat"], ["--set=map.ocean="], ["--set=map..ocean=flat"],
+    ["--set=map.source.googleKey=abc"], ["--set=osfs.renderer.attitudeIndicator=webgpu"], ["--set=map.ocean=flat", "--set=map.ocean=off"],
+    [`--set=map.ocean=${"x".repeat(201)}`], ["--set=map.ocean=a\nb"]]) {
+    assert.throws(() => flightProfileOptions(args));
+  }
+  // An invalid --set never echoes its value, which might be a key.
+  assert.throws(() => flightProfileOptions(["--set=bad id=secret-value"]), error => !error.message.includes("secret-value"));
 });
 
 test("key lookup reads only the named variable, preferring environment then agreed files", async () => {

@@ -1,16 +1,24 @@
 import type { FlightState } from "@0sfs/ground-contact/flightState";
 import type { ParameterValue, SettingsRegistry } from "foss-earth/settings";
 
-export type BenchmarkRouteId = "cruise" | "low";
+export type BenchmarkRouteId = "cruise" | "low" | "coastal";
 
-/** Candidate straight track through Stockton's flat Central Valley terrain.
- * Google coverage and the ground profile must be checked by a live run; these
- * coordinates alone do not establish either. No route changes normal starts.
+/** Candidate straight tracks: cruise and low over Stockton's flat Central
+ * Valley terrain, coastal across a shoreline. Google coverage and the ground
+ * profile must be checked by a live run; these coordinates alone do not
+ * establish either. No route changes normal starts.
  */
 export const BENCHMARK_ROUTES = {
   cruise: { id: "cruise", latDeg: 37.91, lonDeg: -121.285, headingDeg: 0, heightAboveGroundMeters: 1500, airspeedKts: 110, durationSeconds: 180 },
   low: { id: "low", latDeg: 37.91, lonDeg: -121.285, headingDeg: 0, heightAboveGroundMeters: 150, airspeedKts: 110, durationSeconds: 180 },
+  // Candidate track from Fort Lauderdale's flat west side, east over Port
+  // Everglades, the Intracoastal Waterway and the Atlantic shore. At the default
+  // 10 km coast buffer the coastline detail window uses z = 10 tiles. This start
+  // is 0.91 of a tile into its column, so flying east moves the window, and
+  // rebuilds its distance field, about 149 s in. 300 m clears the towers.
+  coastal: { id: "coastal", latDeg: 26.1, lonDeg: -80.188, headingDeg: 90, heightAboveGroundMeters: 300, airspeedKts: 110, durationSeconds: 180 },
 } as const;
+const isBenchmarkRouteId = (id: string | null): id is BenchmarkRouteId => id === "cruise" || id === "low" || id === "coastal";
 export type BenchmarkRoute = (typeof BENCHMARK_ROUTES)[BenchmarkRouteId];
 
 /** A published build may be profiled, but an ordinary visit never reads route. */
@@ -18,7 +26,7 @@ export function requestedBenchmarkRoute(search: string): BenchmarkRoute | null {
   const params = new URLSearchParams(search);
   if (params.get("dev") !== "1") return null;
   const id = params.get("route");
-  return id === "cruise" || id === "low" ? BENCHMARK_ROUTES[id] : null;
+  return isBenchmarkRouteId(id) ? BENCHMARK_ROUTES[id] : null;
 }
 
 /** Required only for this visit. Releasing the forces reveals saved values. */

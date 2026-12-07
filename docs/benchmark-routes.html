@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W0 flight routes — 0SFS fly</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #182026;
+      --muted: #5c6b7a;
+      --border: #d8e1e8;
+      --surface: #f5f8fa;
+      --accent: #0b66c3;
+      --code-bg: #eef1f4;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1419;
+        --fg: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --surface: #161b22;
+        --accent: #58a6ff;
+        --code-bg: #21262d;
+      }
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.65;
+      max-width: 52rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
+    }
+    h1, h2, h3 { line-height: 1.25; margin-top: 2rem; }
+    h1 { margin-top: 0; font-size: 2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+    h2 { font-size: 1.3rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--code-bg);
+      padding: 0.12em 0.35em;
+      border-radius: 4px;
+    }
+    pre {
+      background: var(--code-bg);
+      padding: 0.8rem 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+    pre code { background: none; padding: 0; font-size: 1em; }
+    .meta { color: var(--muted); font-size: 0.92rem; margin-bottom: 1.5rem; }
+    .table-wrap { overflow-x: auto; margin: 1.25rem 0; }
+    table { border-collapse: collapse; margin: 0; font-size: 0.94rem; }
+    th, td { border: 1px solid var(--border); padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; }
+    th { background: var(--surface); }
+    td.num, th.num { text-align: right; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <h1>W0 flight routes</h1>
+  <p class="meta">Current · Updated 2026-12-06 · Replaces <code>benchmark-routes.md</code>, which now points here</p>
+
+  <p>Open <code>/fly/?dev=1&amp;route=cruise&amp;flightPerf=1</code>,
+    <code>/fly/?dev=1&amp;route=low&amp;flightPerf=1</code> or
+    <code>/fly/?dev=1&amp;route=coastal&amp;flightPerf=1</code>. Without <code>dev=1</code>, <code>route</code> is
+    ignored. The route enables <code>flightPerf</code> recording even when that flag is omitted.</p>
+
+  <h2 id="stockton">Cruise and low</h2>
+  <p>Cruise and low start at <strong>37.91° N, 121.285° W</strong>, over southern Stockton, California, heading
+    <strong>000° true</strong> at <strong>110 kt</strong> in the <strong>Cessna 172</strong>. Cruise starts 1,500 m
+    above the initially prepared ground; low starts 150 m above it.</p>
+  <p>The autopilot holds that fixed MSL altitude (initial ground plus clearance), heading and airspeed. A route-only
+    outer altitude controller supplies pitch targets to the existing attitude autopilot. It pauses after 180 simulated
+    seconds of accepted physics steps: 10,800 at the default 60 Hz, 21,600 at 120 Hz. The result records the rate
+    (<code>physicsHz</code>, <code>fixedDtSeconds</code>) and the Physics setting, so compare routes only at the same
+    rate. Loading, terrain holds and pauses do not advance this clock; the wall duration may be longer.</p>
+  <p>The start, aircraft, autopilot axes and initial throttle (0.65) are forced for the visit. Saved-flight resume and
+    saving are disabled for this visit; stored preferences and the previous saved flight are retained. Google is the
+    required map source. Other effective settings are recorded beside the flight, so a renderer or detail comparison
+    can be reproduced.</p>
+  <p>These coordinates are a <strong>candidate flat-ground track</strong>, not verified Google coverage. A live flight
+    must confirm both Google tiles and terrain over the whole actual path before this becomes a W0 baseline. The
+    roughly 10 km northward track is an estimate at 110 kt in still air. Inspect the recorded ground heights, missing
+    terrain, screenshots, heading and altitude errors. <code>coverageValidation</code> stays <code>unverified</code>;
+    the harness does not turn sampled heights into a coverage claim.</p>
+
+  <h2 id="coastal">Coastal route</h2>
+  <p><code>route=coastal</code> measures the ocean surface and the coastline's distance fields. It starts at
+    <strong>26.10° N, 80.188° W</strong>, on the flat west side of Fort Lauderdale, Florida, heading
+    <strong>090° true</strong> at <strong>110 kt</strong> in the <strong>Cessna 172</strong>, 300 m above the
+    initially prepared ground. Its roughly 10 km pass Port Everglades and the Intracoastal Waterway, then cross the
+    Atlantic shore about 147 s in and end about 2 km offshore. 300 m clears the city's towers, the tallest about
+    150 m. Everything else (autopilot, clock, tracking limits, forced settings) is as for the other routes.</p>
+  <p>The start also makes the coastline rebuild during the measured flight. At the default 10 km coast buffer, the
+    detail window below 35 km uses z = 10 tiles, 35 km wide at this latitude. The window's origin is floored, so a
+    camera at the start is 0.91 of a tile into its column. Flying east, it reaches 1.15 tiles from the window's centre
+    after about 8.4 km, or 149 s: the window moves, its new tiles are fetched and its distance field is rebuilt, in a
+    worker where the host supplies one. The arrival camera comes down from 3 km straight above the start, so the window
+    opens in the start's column. A window opened more than about 3 km east of the start would not move. A unit test
+    keeps the start where this holds.</p>
+  <p>The <code>map/coastline</code> profiler section is the coastline's main-thread time in a frame: window moves,
+    rasterizing tiles and uploading fields. A worker's reply is adopted between frames, outside the sections.
+    <code>--trace-frames=12000</code> shows whether <code>map/coastline</code> makes the slowest frames slow.</p>
+  <p>These coordinates are a candidate, like the others: a live flight must confirm Google coverage, the ground
+    profile and the shore crossing.</p>
+
+  <h2 id="e1">Phase 0 comparisons (E1)</h2>
+  <p>The <a href="https://github.com/foss-earth/weather/blob/main/docs/proposals/weather-optimized-plan.html#phase-0">weather
+    plan's</a> E1 flies each route with aerial perspective on and off, and with the ocean surface and flat.
+    <code>--set=id=value</code> applies one setting to every run's visit, through the app's <code>set.</code> query;
+    repeat it for more. The report records the values under <code>settings</code>, and a route also records every
+    effective setting. Credentials are refused: the key still comes only from the environment.</p>
+  <pre><code>cd ~/gh/0sfs/fly
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d --set=sky.atmosphere.aerialPerspective=off
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d --set=map.ocean=flat</code></pre>
+  <p>Repeat with <code>--route=low</code> and <code>--route=cruise</code>. Each run takes about four minutes: loading,
+    then 180 simulated seconds. The nine commands, two runs each, take about 75 minutes on power. Compare a setting
+    only within one route and renderer.</p>
+  <p><code>--gl-counts</code> slows the frame, so a route refuses it. Count uniform calls on an ordinary profile, where
+    uniform buffers are off and on:</p>
+  <pre><code>node scripts/profile-flight.mjs --runs=webgl2-canvas2d,webgl2-canvas2d-ubo --gl-counts
+node scripts/profile-flight.mjs --runs=webgl2-canvas2d,webgl2-canvas2d-ubo --gl-counts --set=sky.atmosphere.aerialPerspective=off</code></pre>
+  <p>On a phone, start <code>npm run dev</code>, then open its network address with the Google key already saved on
+    the phone and the render scale locked, for example
+    <code>/fly/?dev=1&amp;route=coastal&amp;flightPerf=1&amp;set.renderer.resolutionScale=0.5</code>. Add
+    <code>&amp;set.sky.atmosphere.aerialPerspective=off</code> or <code>&amp;set.map.ocean=flat</code> for the other
+    configurations. When the route pauses, read <code>window.osfsFlightRoute.snapshot().status</code> and
+    <code>window.osfsFrameProfiler.summary()</code> through Safari's Web Inspector (iPhone) or
+    <code>chrome://inspect</code> (Android).</p>
+
+  <h2 id="record">Route record</h2>
+  <p><code>window.osfsFlightRoute.snapshot()</code> returns the route, aircraft, fixed MSL target, actual 1 Hz
+    coordinates/heights/headings, effective non-sensitive settings, accepted simulation time, maximum tracking errors,
+    and completion or failure. <code>window.osfsFlightPerformance</code> retains up to 65,536 frame samples for a route;
+    normal flight keeps its existing capacity. The route's frame profiler uses the same larger window.</p>
+  <p>Run <code>node scripts/profile-flight.mjs --route=low --runs=webgpu-webgpu</code> for a headed 1280×720 CSS-pixel
+    measurement at the display's pixel ratio. Repeat with <code>--route=cruise</code> and <code>--route=coastal</code>.
+    Each configuration gets a fresh profile in the output's gitignored <code>build/</code> tree, deleted on exit.</p>
+  <p>The key is read only from <code>GOOGLE_3D_TILES_KEY</code>, with <code>FOSS_EARTH_GOOGLE_KEY</code> as a legacy
+    fallback, then from those named variables in <code>.env.local</code> under <code>~/gh/foss-earth/app</code>,
+    <code>~/gh/UMN-VR/tour</code>, or <code>~/gh/0sfs/fly</code>. Either environment name beats files; the new name
+    beats the legacy name across files. It is inserted into local storage before app startup and excluded from output.
+    <code>--headless</code> is an explicit diagnostic override; those results are labelled ineligible as a headed
+    baseline. <code>--timeout=600</code> bounds the route's wall-clock wait.</p>
+
+  <h2 id="power">Power runs</h2>
+  <p>Frame timings belong to a power-adapter run. Power runs require the user to unplug, enable Low Power Mode and fix
+    brightness; the W0 battery harness records that state and subtracts idle power. This runner does not change system
+    power settings. No qualified flight or power baseline has been established.</p>
+  <p>Build before collecting battery data, using an unused output directory:</p>
+  <pre><code>node scripts/profile-flight.mjs --route=low --runs=webgpu-webgpu \
+  --build-only --out=build/benchmarks/flight-low</code></pre>
+  <p>After preparing an idle baseline with the research battery harness, its
+    <a href="https://github.com/foss-earth/research/blob/main/scripts/benchmarks/power/flight.mjs">flight wrapper</a>
+    launches this prebuilt directory with <code>--no-build --headed</code>. It accepts the cruise and low routes. Run
+    that command from the research checkout, with the same fixed brightness label:</p>
+  <pre><code>node scripts/benchmarks/power/flight.mjs --fly=../../0sfs/fly \
+  --out=../../0sfs/fly/build/benchmarks/flight-low \
+  --baseline=build/benchmarks/power/&lt;idle-run&gt;/power.json \
+  --brightness=&lt;fixed-setting&gt; --route=low</code></pre>
+  <p>The wrapper's power window runs from the first accepted simulation step to the last, with valid battery samples
+    bracketing both boundaries. Building and initial loading are outside that window; terrain holds during the route
+    remain in its wall time. A failed route or missing power evidence cannot qualify. Whole-route map coverage still
+    needs review.</p>
+
+  <h2 id="tracking">Tracking limits</h2>
+  <p>The report flags tracking outside 20 m of target MSL altitude or 5° of target heading. These are diagnostic
+    tolerances set before live measurement; a completed route outside them still needs controller tuning and a new
+    run. Missing or failed Google startup is an error, rather than a fallback baseline.</p>
+  <p>The first live low-route diagnostic completed all steps but reached 35.14 m altitude error, exceeding the 20 m
+    limit. Its recording is not a baseline. The route-only controller now corrects the placement attitude's initial
+    climb sooner, learns the level-flight bias faster, and prevents integral windup at the existing ±12° pitch limit.
+    The 20 m altitude and 5° heading limits remain unchanged. Installed-JSBSim tests reproduce the original low failure
+    exactly, then check all 21,600 steps through the actual autopilot and control boundary:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Route / initial airspeed</th><th class="num">Maximum altitude error after tuning</th></tr></thead>
+      <tbody>
+        <tr><td>low / 110 kt</td><td class="num">13.97 m</td></tr>
+        <tr><td>cruise / 110 kt</td><td class="num">13.36 m</td></tr>
+        <tr><td>coastal / 110 kt</td><td class="num">13.96 m</td></tr>
+        <tr><td>low / 100 kt</td><td class="num">14.42 m</td></tr>
+        <tr><td>low / 120 kt</td><td class="num">12.25 m</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>These are flight correctness simulations without a renderer, network or timing benchmark. Live tracking and
+    whole-route coverage still need verification in the user's next agreed exclusive window. Cruise and coastal are
+    not yet measured live.</p>
+</body>
+</html>

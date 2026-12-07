@@ -1,10 +1,11 @@
 # W0 flight routes
 
-Open `/fly/?dev=1&route=cruise&flightPerf=1` or
-`/fly/?dev=1&route=low&flightPerf=1`. Without `dev=1`, `route` is ignored.
-The route enables `flightPerf` recording even when that flag is omitted.
+Open `/fly/?dev=1&route=cruise&flightPerf=1`,
+`/fly/?dev=1&route=low&flightPerf=1` or `/fly/?dev=1&route=coastal&flightPerf=1`.
+Without `dev=1`, `route` is ignored. The route enables `flightPerf` recording
+even when that flag is omitted.
 
-Both candidates start at **37.91° N, 121.285° W**, over southern Stockton,
+Cruise and low start at **37.91° N, 121.285° W**, over southern Stockton,
 California, heading **000° true** at **110 kt** in the **Cessna 172**. Cruise
 starts 1,500 m above the initially prepared ground; low starts 150 m above it.
 The autopilot holds that fixed MSL altitude (initial ground plus clearance),
@@ -28,6 +29,74 @@ track is an estimate at 110 kt in still air. Inspect the recorded ground heights
 missing terrain, screenshots, heading and altitude errors. `coverageValidation`
 stays `unverified`; the harness does not turn sampled heights into a coverage
 claim.
+
+## Coastal route
+
+`route=coastal` measures the ocean surface and the coastline's distance fields.
+It starts at **26.10° N, 80.188° W**, on the flat west side of Fort Lauderdale,
+Florida, heading **090° true** at **110 kt** in the **Cessna 172**, 300 m above
+the initially prepared ground. Its roughly 10 km pass Port Everglades and the
+Intracoastal Waterway, then cross the Atlantic shore about 147 s in and end
+about 2 km offshore. 300 m clears the city's towers, the tallest about 150 m.
+Everything else (autopilot, clock, tracking limits, forced settings) is as for
+the other routes. The installed-JSBSim test holds it within 13.96 m and 1.08°.
+
+The start also makes the coastline rebuild during the measured flight. At the
+default 10 km coast buffer, the detail window below 35 km uses z = 10 tiles,
+35 km wide at this latitude. The window's origin is floored, so a camera at the
+start is 0.91 of a tile into its column. Flying east, it reaches 1.15 tiles from
+the window's centre after about 8.4 km, or 149 s: the window moves, its new
+tiles are fetched and its distance field is rebuilt, in a worker where the host
+supplies one. The arrival camera comes down from 3 km straight above the start,
+so the window opens in the start's column. A window opened more than about 3 km
+east of the start would not move.
+
+The `map/coastline` profiler section is the coastline's main-thread time in a
+frame: window moves, rasterizing tiles and uploading fields. A worker's reply
+is adopted between frames, outside the sections. `--trace-frames=12000` shows
+whether `map/coastline` makes the slowest frames slow.
+
+These coordinates are a candidate, like the others: a live flight must confirm
+Google coverage, the ground profile and the shore crossing.
+
+## Phase 0 comparisons (E1)
+
+The weather plan's E1 flies each route with aerial perspective on and off, and
+with the ocean surface and flat. `--set=id=value` applies one setting to every
+run's visit, through the app's `set.` query; repeat it for more. The report
+records the values under `settings`, and a route also records every effective
+setting. Credentials are refused: the key still comes only from the environment.
+
+```sh
+cd ~/gh/0sfs/fly
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d --set=sky.atmosphere.aerialPerspective=off
+node scripts/profile-flight.mjs --route=coastal --runs=webgpu-webgpu,webgl2-canvas2d --set=map.ocean=flat
+```
+
+Repeat with `--route=low` and `--route=cruise`. Each run takes about four
+minutes: loading, then 180 simulated seconds. The nine commands, two runs each,
+take about 75 minutes on power. Compare a setting only within one route and
+renderer.
+
+`--gl-counts` slows the frame, so a route refuses it. Count uniform calls on an
+ordinary profile, where uniform buffers are off and on:
+
+```sh
+node scripts/profile-flight.mjs --runs=webgl2-canvas2d,webgl2-canvas2d-ubo --gl-counts
+node scripts/profile-flight.mjs --runs=webgl2-canvas2d,webgl2-canvas2d-ubo --gl-counts --set=sky.atmosphere.aerialPerspective=off
+```
+
+On a phone, start `npm run dev`, then open its network address with the Google
+key already saved on the phone and the render scale locked, for example
+`/fly/?dev=1&route=coastal&flightPerf=1&set.renderer.resolutionScale=0.5`. Add
+`&set.sky.atmosphere.aerialPerspective=off` or `&set.map.ocean=flat` for the
+other configurations. When the route pauses, read
+`window.osfsFlightRoute.snapshot().status` and
+`window.osfsFrameProfiler.summary()` through Safari's Web Inspector (iPhone)
+or `chrome://inspect` (Android).
+
+## Route record
 
 `window.osfsFlightRoute.snapshot()` returns the route, aircraft, fixed MSL
 target, actual 1 Hz coordinates/heights/headings, effective non-sensitive

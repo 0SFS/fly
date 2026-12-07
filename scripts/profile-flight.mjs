@@ -16,7 +16,9 @@
  * GPU timestamps are not rounded to 0.1 ms.
  *
  * Usage: node scripts/profile-flight.mjs [--out=dir] [--seconds=10] [--settle=5] [--runs=a,b,c] [--no-build] [--headed]
- * W0: node scripts/profile-flight.mjs --route=cruise|low [--timeout=600]
+ * W0: node scripts/profile-flight.mjs --route=cruise|low|coastal [--timeout=600]
+ * --set=id=value sets one setting for every run's visit (repeatable), such as
+ *   --set=sky.atmosphere.aerialPerspective=off or --set=map.ocean=flat. Credentials are refused.
  * --build-only prepares dist without starting Chrome; use the same --out with --no-build to measure later.
  * Routes are headed by default, at 1280x720 CSS px and the display's pixel ratio.
  * --headless is an explicitly labelled diagnostic override. See docs/benchmark-routes.md.
@@ -43,7 +45,7 @@ import { resolvePagesDistFile } from "./pagesDistFile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const arg = (name, fallback) => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const { route, headed, seconds, settleSeconds, timeoutSeconds, cpuThrottle, traceFrames, glCounts, timeline } = flightProfileOptions(process.argv.slice(2));
+const { route, headed, seconds, settleSeconds, timeoutSeconds, cpuThrottle, traceFrames, glCounts, timeline, settings } = flightProfileOptions(process.argv.slice(2));
 const buildOnly = process.argv.includes("--build-only");
 const out = await prepareFlightProfileOutput(root, arg("out"));
 const writeArtifact = (name, contents) => writeFlightProfileArtifact(root, path.join(out, name), contents);
@@ -172,7 +174,7 @@ async function stopTimeline(chrome, sessionId) {
   return text;
 }
 
-const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed, cpuThrottle, traceFrames, glCounts, timeline,
+const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed, cpuThrottle, traceFrames, glCounts, timeline, settings,
   displayCompositing: headed, durationClock: route ? "accepted-physics-steps" : "wall-clock",
   baselineStatus: route ? "unverified-route-coverage" : "diagnostic", runs: {} };
 let interrupted = false;
@@ -212,10 +214,10 @@ try {
     if (googleKey) await chrome.send("Page.addScriptToEvaluateOnNewDocument", { source:
       `if (location.origin === ${JSON.stringify(ORIGIN)}) localStorage.setItem('foss-earth.settings.v1', ${JSON.stringify(JSON.stringify({ version: 1, values: { "map.source.googleKey": googleKey, "map.source.basemap": "google" } }))});`,
     }, sessionId);
-    // Both renderers are set for this visit only, so the runs do not depend on what an earlier one saved.
-    await chrome.send("Page.navigate", {
-      url: `${ORIGIN}/fly/?flightPerf=1${route ? `&dev=1&route=${route}` : ""}&renderer=${run.globe}&set.osfs.renderer.attitudeIndicator=${run.attitude}`,
-    }, sessionId);
+    // Both renderers, and any --set values, apply to this visit only, so the runs do not depend on what an earlier one saved.
+    const query = new URLSearchParams({ flightPerf: "1", ...(route ? { dev: "1", route } : {}), renderer: run.globe,
+      "set.osfs.renderer.attitudeIndicator": run.attitude, ...Object.fromEntries(Object.entries(settings).map(([id, value]) => [`set.${id}`, value])) });
+    await chrome.send("Page.navigate", { url: `${ORIGIN}/fly/?${query}` }, sessionId);
     try {
       await waitForExpression(chrome, sessionId, "Boolean(window.osfsFrameProfiler) && window.osfsFrameProfiler.summary().frames > 60", 180000);
     } catch (error) {

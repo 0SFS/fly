@@ -12,6 +12,20 @@ describe("W0 benchmark routes", () => {
     }
     expect(requestedBenchmarkRoute("?dev=1&route=low")).toBe(BENCHMARK_ROUTES.low);
     expect(requestedBenchmarkRoute("?dev=1&route=cruise")).toMatchObject({ heightAboveGroundMeters: 1500, durationSeconds: 180 });
+    expect(requestedBenchmarkRoute("?dev=1&route=coastal")).toBe(BENCHMARK_ROUTES.coastal);
+    expect(requestedBenchmarkRoute("?dev=1&route=toString")).toBeNull();
+  });
+
+  it("places the coastal start where flying east must move the z = 10 coastline window", () => {
+    // Mirrors coastlineStore: the window's origin is floor(fx - 2), its centre
+    // two tiles on, and it moves once the focus is 1.15 tiles from that centre.
+    const { lonDeg, latDeg, airspeedKts, durationSeconds, headingDeg } = BENCHMARK_ROUTES.coastal;
+    const fx = (lonDeg + 180) / 360 * 1024, centre = Math.floor(fx - 2) + 2;
+    const tileMeters = 40_075_016.686 / 1024 * Math.cos(latDeg * Math.PI / 180);
+    const shiftMeters = (centre + 1.15 - fx) * tileMeters, trackMeters = airspeedKts * 1852 / 3600 * durationSeconds;
+    expect(headingDeg).toBe(90);
+    expect(fx - centre).toBeGreaterThan(0.85); // About 3 km of margin before the next column.
+    expect(shiftMeters).toBeLessThan(trackMeters - 1500); // Moves at least ~25 s before the end.
   });
 
   it("forces starts and AP only for the visit, without writing preferences", () => {
