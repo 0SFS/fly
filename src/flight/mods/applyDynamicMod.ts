@@ -10,6 +10,7 @@ import { onModAdded } from "../drone/droneGate";
 import { installDroneCamera, installDjiCommon, installQuadCommon, installQuadVehicle } from "../drone/quadRegistry";
 import { installCameraPreview } from "../drone/cameraPreviewRegistry";
 import { applySpaceManifest } from "../space/applySpaceManifest";
+import { registerWasmMod } from "./wasmModRuntime";
 
 function applyQuadLayer(record: LoadedModRecord): void {
   const manifest = record.manifest;
@@ -41,6 +42,7 @@ function applyOne(record: LoadedModRecord): void {
   }
   if (manifest.kind === "engine" && manifest.engine) registerEngine(manifest.engine, record.source.bundled ? manifest.id : record.source.canonicalKey);
   applyQuadLayer(record);
+  if (manifest.wasm) registerWasmMod(record);
   if (manifest.cameraPreview) installCameraPreview(record);
   if (manifest.kind === "payload" && manifest.payload?.payloadType === "store" && manifest.payload.store) {
     const store = manifest.payload.store as StoreCard;

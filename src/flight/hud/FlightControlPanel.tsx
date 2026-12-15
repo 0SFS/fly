@@ -1,4 +1,5 @@
 import "foss-earth/windowing.css";
+import "@foss-earth/weather/styles.css";
 
 import type { FlightSectionFactory } from "../earthUiHost";
 import { ChoiceTrack, closeHelpTooltipWithin, createHelpTooltip, createParameterControl, createParameterSection, HelpTip, IconButton, MeshInspectorPanel, ParameterSettings, Resettable, WindowOverlay, type PanelSection, type WindowOverlayHandle } from "foss-earth/shell";
@@ -16,6 +17,7 @@ import {
   Rocket,
   CloudSun,
   Camera,
+  Cpu,
   Crosshair,
   Fan,
   Flame,
@@ -24,14 +26,18 @@ import {
   Gauge,
   Navigation,
   ScrollText,
+  Share2,
   Smartphone,
   Plane,
   Volume2,
   Weight,
   Users,
+  Video,
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { WeatherDataPanel } from "@foss-earth/weather/react";
+import type { FlightWeather, FlightWeatherPanelState } from "../weather/flightWeather";
 import type { BabylonRuntimeStatus, DeviceLocationFix, RendererMode } from "foss-earth/runtime";
 import type { FlightViewMode } from "@0sfs/aircraft/createPlaceholderAircraft";
 import {
@@ -95,12 +101,14 @@ import type { AircraftDamageSnapshot } from "../damage/aircraftDamage";
 import { SharedSettingsPanel, type SharedSettingsPanelState } from "../multiplayer/SharedSettingsPanel";
 import type { SharedSettingsPatch } from "@0sfs/multiplayer/sharedSettings";
 import { ModsTab } from "../mods/ModsTab";
+import { FlightControllerTab } from "./FlightControllerTab";
+import { getFlightControllerParameters, subscribeFlightControllerParameters } from "../mods/wasmModRuntime";
 import { SpaceTab } from "../space/SpaceTab";
 import { getSpaceSnapshot, subscribeSpaceSession } from "@0sfs/space/session";
 import { evaluateAerodynamicExpansion, evaluateContrailFormation, saturationVaporPressureIcePa,
   saturationVaporPressureWaterPa, type CondensationAtmosphere } from "../condensation/condensationModel";
 
-export type FlightPanelTab = "weather" | "aircraft" | "camera" | "fuel" | "armament" | "damage" | "shared-settings" | "autopilot" | "controls" | "remote" | "multiplayer" | "sound" | "exhaust" | "atmosphere" | "engine" | "gforces" | "logging" | "space" | "mods" | "debug";
+export type FlightPanelTab = "weather" | "aircraft" | "flight-controller" | "camera" | "fuel" | "armament" | "damage" | "shared-settings" | "autopilot" | "controls" | "remote" | "multiplayer" | "share" | "record" | "sound" | "exhaust" | "atmosphere" | "engine" | "gforces" | "logging" | "space" | "mods" | "debug";
 
 const WEATHER_CONTROL_LABELS = {
   windDirection: "Wind direction",
@@ -138,6 +146,7 @@ const FLIGHT_SEARCH_ENTRIES: readonly WindowSearchEntry<FlightPanelTab>[] = [
 const TAB_DEFINITIONS: readonly WindowTabDefinition<FlightPanelTab>[] = [
   { id: "weather", label: "Weather" },
   { id: "aircraft", label: "Aircraft" },
+  { id: "flight-controller", label: "Flight Controller" },
   { id: "camera", label: "Camera" },
   { id: "fuel", label: "Fuel" },
   { id: "armament", label: "Armament" },
@@ -147,6 +156,8 @@ const TAB_DEFINITIONS: readonly WindowTabDefinition<FlightPanelTab>[] = [
   { id: "controls", label: "Controls" },
   { id: "remote", label: "Remote Control" },
   { id: "multiplayer", label: "Multiplayer" },
+  { id: "share", label: "Share" },
+  { id: "record", label: "Record" },
   { id: "sound", label: "Sound" },
   { id: "exhaust", label: "Exhaust" },
   { id: "atmosphere", label: "Atmosphere" },
@@ -161,6 +172,7 @@ const TAB_DEFINITIONS: readonly WindowTabDefinition<FlightPanelTab>[] = [
 const TAB_ICONS = {
   weather: CloudSun,
   aircraft: Plane,
+  "flight-controller": Cpu,
   camera: Camera,
   fuel: Fuel,
   armament: Crosshair,
@@ -170,6 +182,8 @@ const TAB_ICONS = {
   controls: Gauge,
   remote: Smartphone,
   multiplayer: Users,
+  share: Share2,
+  record: Video,
   sound: Volume2,
   exhaust: Flame,
   atmosphere: Droplets,
@@ -273,6 +287,10 @@ export interface FlightControlPanelOptions {
   testFeedbackTab?: HTMLElement;
   /** The active aircraft camera controls, supplied by its lazy feature. */
   cameraTab?: HTMLElement;
+  /** The Share tab's contents (opt-in remote agent control), supplied by its lazy feature. */
+  shareTab?: HTMLElement;
+  recordTab?: HTMLElement;
+  onTabVisibility?(tabId: string, visible: boolean): void;
   onBugReportShow?(): void;
   /** The shared Interface tab: the log and place search. */
   interfaceSections: readonly PanelSection[];
@@ -286,6 +304,12 @@ export interface FlightControlPanelOptions {
   /** The lookup's `search.*` limits, under the Location form. */
   locationSearchSection?: PanelSection;
   onWeatherChange(weather: FlightWeatherState): void;
+  /**
+   * The Weather tab's mode, consent, status and credits, read when they
+   * change rather than with each snapshot, and the pilot's consent to
+   * sending; Manual's, with nothing to allow, when omitted.
+   */
+  weather?: Pick<FlightWeather, "panelState" | "subscribe" | "allow">;
   onPausedChange(paused: boolean): void;
   /** Discards the saved flight and starts again at the start position. */
   onNewFlight(): void;
@@ -494,6 +518,32 @@ function WeatherPanel({
       </button>
     </div>
   );
+}
+
+const MANUAL_WEATHER: NonNullable<FlightControlPanelOptions["weather"]> = {
+  panelState: { mode: "manual", consent: false, status: null, credits: [] } satisfies FlightWeatherPanelState,
+  subscribe: () => () => {},
+  allow: () => {},
+};
+
+/**
+ * Where the weather comes from and, once Live or A date is chosen, the opt-in
+ * notice, the status and the credits; then Manual's wind controls (only in
+ * Manual), the turbulence settings and each effect's switch.
+ */
+function WeatherTab({ settings, initialWeather, onWeatherChange, weather: source = MANUAL_WEATHER }: Pick<FlightControlPanelProps,
+  "settings" | "initialWeather" | "onWeatherChange" | "weather">) {
+  // Its own subscription: the tab draws again when the weather changes, not with each snapshot.
+  const weather = useSyncExternalStore(source.subscribe, () => source.panelState);
+  return <>
+    <ParameterSection settings={settings} tab="weather" section="data" afterControls>
+      <WeatherDataPanel mode={weather.mode} consent={weather.consent} status={weather.status} credits={weather.credits}
+        onAllow={source.allow} />
+    </ParameterSection>
+    {weather.mode === "manual" && <WeatherPanel initialWeather={initialWeather} onWeatherChange={onWeatherChange} />}
+    <ParameterSection settings={settings} tab="weather" section="turbulence" />
+    <ParameterSection settings={settings} tab="weather" section="effects" />
+  </>;
 }
 
 function CondensationPanel({ parameters, settings, snapshot }: Pick<FlightControlPanelProps, "parameters" | "settings" | "snapshot">) {
@@ -973,10 +1023,21 @@ function ElementTab({ element }: { element: HTMLElement }) {
 
 export function FlightControlPanel(props: FlightControlPanelProps) {
   const hasArmament = Boolean(props.snapshot.armament);
+  const fcParameters = useSyncExternalStore(
+    subscribeFlightControllerParameters,
+    () => getFlightControllerParameters(props.snapshot.aircraftId),
+    () => getFlightControllerParameters(props.snapshot.aircraftId),
+  );
+  const hasFlightController = fcParameters.length > 0;
   const space = useSyncExternalStore(subscribeSpaceSession, getSpaceSnapshot, getSpaceSnapshot);
   const additionalTabs = useMemo(() => TAB_DEFINITIONS.filter(tab =>
-    (tab.id !== "armament" || hasArmament) && (tab.id !== "camera" || props.cameraTab) && (tab.id !== "space" || space.installed)),
-    [hasArmament, props.cameraTab, space.installed]);
+    (tab.id !== "armament" || hasArmament)
+    && (tab.id !== "flight-controller" || hasFlightController)
+    && (tab.id !== "camera" || props.cameraTab)
+    && (tab.id !== "share" || props.shareTab)
+    && (tab.id !== "record" || props.recordTab)
+    && (tab.id !== "space" || space.installed)),
+    [hasArmament, hasFlightController, props.cameraTab, props.recordTab, props.shareTab, space.installed]);
   // Keep drafts above the tabs so visiting another tab does not discard them.
   // Each family remembers its own generation and model choices for this session.
   const [selectedAircraftFamily, setSelectedAircraftFamily] = useState<string>(
@@ -1038,6 +1099,7 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
         bugReportTab={props.bugReportTab}
         testFeedbackTab={props.testFeedbackTab}
         onBugReportShow={props.onBugReportShow}
+        onTabVisibility={props.onTabVisibility}
         getViewState={() => props.snapshot.flightState}
         setViewState={props.onLocationApply}
         onDeviceLocation={props.onDeviceLocation}
@@ -1059,11 +1121,12 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
               <Icon size={17} aria-hidden="true" />
               <span>{getTabLabel(tabId)}</span>
             </div>}
-            {tabId === "weather" ? <WeatherPanel initialWeather={props.initialWeather} onWeatherChange={props.onWeatherChange} />
+            {tabId === "weather" ? <WeatherTab {...props} />
               : tabId === "aircraft" ? <AircraftPanel {...props}
                 aircraftSelection={aircraftSelection}
                 onAircraftSelectionChange={onAircraftSelectionChange}
                 onAircraftFamilyChange={setSelectedAircraftFamily} />
+                : tabId === "flight-controller" ? <FlightControllerTab aircraftId={props.snapshot.aircraftId} />
                 // One "Rearm on the ground only" setting, drawn in both tabs it governs.
                 : tabId === "fuel" ? <ParameterSection settings={props.settings} tab="fuel" section="rearm" afterControls>
                   <FuelPanel state={props.snapshot.fuel} onChange={props.onFuelChange}
@@ -1124,6 +1187,8 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
                   </ParameterSection>} />
                 : tabId === "multiplayer" ? props.loadMultiplayer
                   ? <MultiplayerTab load={props.loadMultiplayer} /> : <p>Multiplayer is unavailable.</p>
+                : tabId === "share" ? props.shareTab && <ElementTab element={props.shareTab} />
+                : tabId === "record" ? props.recordTab && <ElementTab element={props.recordTab} />
                 : tabId === "sound" ? <ParameterSection settings={props.settings} tab="sound" section="sound" covers={SOUND_PANEL_PARAMETER_IDS}>
                   <SoundSettingsPanel state={props.snapshot.sound} onAction={props.onSoundAction} />
                 </ParameterSection>

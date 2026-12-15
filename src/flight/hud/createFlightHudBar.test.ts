@@ -45,6 +45,14 @@ function createTestHud(overrides: Partial<FlightHudBarOptions> = {}) {
   return { container, hud };
 }
 
+it.each(["webgpu", "webgl2"] as const)("keeps the idle %s renderer button neutral", rendererMode => {
+  const { container, hud } = createTestHud({ rendererMode });
+  const button = container.querySelector<HTMLElement>("#flightRendererButton")!;
+  expect(button.dataset.renderState).toBe("idle");
+  expect(button.matches(".hud-chip--good, .hud-chip--bad, .is-rendering")).toBe(false);
+  hud.destroy();
+});
+
 it("disables resume while a replacement aircraft loads and restores it afterwards", () => {
   const onPausedChange = vi.fn();
   const { container, hud } = createTestHud({ onPausedChange });

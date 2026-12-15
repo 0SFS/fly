@@ -137,7 +137,7 @@ const mocks = vi.hoisted(() => {
     useRealFlightHud: false,
     flightHud: { update: vi.fn(), destroy: vi.fn(), refreshVtolConversion: vi.fn(), refreshFlaps: vi.fn(), setLayout: vi.fn(), setReadingTints: vi.fn(), isPilotHolding: vi.fn(() => false) },
     applyAircraftRig: vi.fn(),
-    terrainContact: { reset: vi.fn(), update: vi.fn(() => true), getRelocationProposal: vi.fn(() => null), declineRelocation: vi.fn(), acceptRelocation: vi.fn(), ignoreTerrainOverlap: vi.fn(), isTerrainIgnored: vi.fn(() => false), flyOnFromImpact: vi.fn(), liftFromImpact: vi.fn(), dispose: vi.fn() },
+    terrainContact: { reset: vi.fn(), update: vi.fn(() => true), getRelocationProposal: vi.fn(() => null), declineRelocation: vi.fn(), acceptRelocation: vi.fn(), ignoreTerrainOverlap: vi.fn(), isTerrainIgnored: vi.fn(() => false), isSupportWithheld: vi.fn(() => false), flyOnFromImpact: vi.fn(), liftFromImpact: vi.fn(), dispose: vi.fn() },
     visibleMeshCollision: { reset: vi.fn(), update: vi.fn(() => false), dispose: vi.fn(), setTerrainOverlapIgnored: vi.fn() },
     physics: { reset: vi.fn(), setPaused: vi.fn(), update: vi.fn((_delta, applyInputs) => { applyInputs(); return state; }), getLatestState: () => state, getFault: () => null, getGroundImpact: () => null,
       getTimeAccounting: () => ({ physicsHz: 60, dtSeconds: 1 / 60, maxStepsPerUpdate: 3, receivedSeconds: 0,
@@ -250,6 +250,9 @@ vi.mock("foss-earth/diagnosticDrawing", async importOriginal => ({
 }));
 vi.mock("@0sfs/fuel/createExternalTankVisuals", () => ({ createExternalTankVisuals: vi.fn(() => mocks.externalTanks) }));
 vi.mock("@0sfs/stores/createStoreVisuals", () => ({ createStoreVisuals: vi.fn(() => mocks.storeVisuals) }));
+vi.mock("./condensation/createCondensationVisuals", () => ({
+  createCondensationVisuals: vi.fn(() => ({ update: vi.fn(), invalidate: vi.fn(), dispose: vi.fn() })),
+}));
 vi.mock("@0sfs/fuel/externalFuelTanks", () => ({
   readExternalFuelTanks: (_sdk: unknown, aircraftId: string) => aircraftId === "f-35b"
     ? [...mocks.externalTankAttached].map(([index, attached]) => ({ index, attached })) : [],
@@ -860,6 +863,75 @@ it("waits a whole still period again after a frame in which the aircraft could n
   }
 });
 
+it("writes the weather's wind from the frame, never from inside a physics step, and nothing in calm air", async () => {
+  const t = await mountAircraftSelection();
+  const runtime = await vi.mocked(createJsbsimRuntime).mock.results.at(-1)!.value;
+  const weatherWrites = () => vi.mocked(runtime.sdk.setPropertyValue).mock.calls
+    .filter(([property]) => property.startsWith("atmosphere/") || property === "simulation/randomseed");
+  const update = mocks.physics.update.getMockImplementation()!;
+  let writtenInStep = 0;
+  mocks.physics.update.mockImplementation((delta: number, applyInputs: () => unknown) => update(delta, () => {
+    const before = weatherWrites().length;
+    const result = applyInputs();
+    writtenInStep += weatherWrites().length - before;
+    return result;
+  }));
+  try {
+    await act(async () => mocks.hudBarOptions!.onPausedChange(false));
+    const tick = mocks.runtime.setSimTick.mock.calls.at(-1)![0] as (dt: number) => void;
+    for (let frame = 0; frame < 30; frame++) tick(1 / 60);
+    expect(weatherWrites()).toEqual([]);
+    // From the west: the air moves east. Written by the next frame, not by the Weather tab.
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 270, windSpeedKts: 20 }));
+    expect(weatherWrites()).toEqual([]);
+    tick(1 / 60);
+    expect(weatherWrites()).toEqual([["atmosphere/wind-east-fps", expect.closeTo(20 * 1852 / 3600 / 0.3048, 6)]]);
+    for (let frame = 0; frame < 30; frame++) tick(1 / 60);
+    expect(weatherWrites()).toHaveLength(1);
+    expect(mocks.physics.update).toHaveBeenCalled();
+    expect(writtenInStep).toBe(0);
+  } finally {
+    mocks.physics.update.mockImplementation(update);
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 0, windSpeedKts: 0 }));
+    await act(async () => t.app.destroy());
+  }
+});
+
+it("lets turbulence alone leave a resting aircraft be, and wakes it for a 1 m/s change in the mean wind", async () => {
+  const t = await mountAircraftSelection();
+  const runtime = await vi.mocked(createJsbsimRuntime).mock.results.at(-1)!.value;
+  const previousRead = vi.mocked(runtime.sdk.getPropertyValue).getMockImplementation()!;
+  try {
+    await act(async () => mocks.hudBarOptions!.onPausedChange(false));
+    mocks.onGround = true;
+    vi.mocked(runtime.sdk.getPropertyValue).mockImplementation(property =>
+      property.endsWith("/set-running") ? 0 : property === "gear/num-units" ? 3 : previousRead(property));
+    runtime.sdk.queryPropertyCatalog = vi.fn((check: string) => check === "/unit"
+      ? [0, 1, 2].map(unit => `gear/unit[${unit}]/x-position \n`).join("") : "");
+    const tick = mocks.runtime.setSimTick.mock.calls.at(-1)![0] as (dt: number) => void;
+    for (let frame = 0; frame < 3.5 * 60; frame++) tick(1 / 60);
+    expect(mocks.runtime.setSimRunning).toHaveBeenLastCalledWith(false);
+    // New weather is judged without a frame: severe turbulence alone moves nothing, and is held for a parked aircraft.
+    mocks.runtime.requestRender.mockClear();
+    await act(async () => { getAppSettings().set("weather.manual.turbulence", "severe"); });
+    expect(mocks.runtime.setSimRunning).toHaveBeenLastCalledWith(false);
+    expect(vi.mocked(runtime.sdk.setPropertyValue).mock.calls.filter(([property]) => property.includes("turbulence"))).toEqual([]);
+    // 1.9 kt is under 1 m/s; 2 kt is over it.
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 0, windSpeedKts: 1.9 }));
+    expect(mocks.runtime.setSimRunning).toHaveBeenLastCalledWith(false);
+    expect(mocks.runtime.requestRender).not.toHaveBeenCalled();
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 0, windSpeedKts: 2 }));
+    expect(mocks.runtime.setSimRunning).toHaveBeenLastCalledWith(true);
+  } finally {
+    mocks.onGround = false;
+    vi.mocked(runtime.sdk.getPropertyValue).mockImplementation(previousRead);
+    delete (runtime.sdk as { queryPropertyCatalog?: unknown }).queryPropertyCatalog;
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 0, windSpeedKts: 0 }));
+    getAppSettings().reset("weather.manual.turbulence");
+    await act(async () => t.app.destroy());
+  }
+});
+
 it("reads neither every contact's weight nor the rest motion while an engine turns", async () => {
   const t = await mountAircraftSelection();
   const runtime = await vi.mocked(createJsbsimRuntime).mock.results.at(-1)!.value;
@@ -1391,6 +1463,35 @@ it("switches aircraft selected through shared parameters without a reload banner
     expect(t.reload).not.toHaveBeenCalled();
     expect(t.root.textContent).not.toContain("Changes pending");
   } finally { await act(async () => t.app.destroy()); }
+});
+
+it("carries the weather across an aircraft switch: the pilot's wind, the turbulence and the same data", async () => {
+  const t = await mountAircraftSelection();
+  const weather = mocks.controlPanelOptions!.weather;
+  try {
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 270, windSpeedKts: 20 }));
+    await act(async () => { getAppSettings().set("weather.manual.turbulence", "moderate"); });
+    await act(async () => {
+      getAppSettings().setMany({ "osfs.aircraft.id": "cirrus-vision-jet", "osfs.aircraft.generation": "g1", "osfs.aircraft.lod": "auto" });
+    });
+    await vi.waitFor(() => expect(createJsbsimRuntime).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>(".flight-aircraft-switch")!.hidden).toBe(true));
+    // The next aircraft's panel shows the same wind and follows the same data.
+    expect(mocks.controlPanelOptions!.initialWeather).toEqual({ windDirectionDeg: 270, windSpeedKts: 20 });
+    expect(mocks.controlPanelOptions!.weather).toBe(weather);
+    // Its JSBSim starts calm and smooth: the first frame writes both.
+    const runtime = await vi.mocked(createJsbsimRuntime).mock.results.at(-1)!.value;
+    await act(async () => mocks.hudBarOptions!.onPausedChange(false));
+    const tick = mocks.runtime.setSimTick.mock.calls.at(-1)![0] as (dt: number) => void;
+    tick(1 / 60);
+    const written = new Map(vi.mocked(runtime.sdk.setPropertyValue).mock.calls);
+    expect(written.get("atmosphere/wind-east-fps")).toBeCloseTo(20 * 1852 / 3600 / 0.3048, 6);
+    expect(written.get("atmosphere/turbulence/milspec/severity")).toBe(4);
+  } finally {
+    await act(async () => mocks.controlPanelOptions!.onWeatherChange({ windDirectionDeg: 0, windSpeedKts: 0 }));
+    getAppSettings().reset("weather.manual.turbulence");
+    await act(async () => t.app.destroy());
+  }
 });
 
 it("reports a failed physics download and keeps the original paused aircraft available", async () => {

@@ -4,7 +4,7 @@ import { sourceIdentity } from '@g-ai/versioning'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { defaultClientConditions, defaultServerConditions, type Plugin } from 'vite'
-import { babylonBarrels, babylonShaderChunks, builtFrom, crossOriginIsolation, deployedIsolation, headsetEmulator, localSource, networkHttps } from 'foss-earth/vite'
+import { agentBridge, babylonBarrels, babylonShaderChunks, builtFrom, crossOriginIsolation, deployedIsolation, headsetEmulator, localSource, networkHttps, shareRelay } from 'foss-earth/vite'
 import { appFiles, bootTerminal, browserRecovery, testPlans } from '@g-ai/3d-ui/vite'
 import { findLanAddress } from './scripts/dev-lan.mjs'
 import { linkPackPublicFiles } from './scripts/link-packs.mjs'
@@ -63,6 +63,9 @@ function serveDevQuadMods(): Plugin {
         const type = file.endsWith('.json') ? 'application/json'
           : file.endsWith('.xml') ? 'application/xml'
           : file.endsWith('.js') ? 'text/javascript'
+          : file.endsWith('.wasm') ? 'application/wasm'
+          : file.endsWith('.glb') ? 'model/gltf-binary'
+          : file.endsWith('.png') ? 'image/png'
           : 'application/octet-stream'
         res.setHeader('content-type', type)
         res.end(readFileSync(file))
@@ -228,7 +231,7 @@ export default defineConfig({
       ? { https: { cert: readFileSync(process.env.DEV_TLS_CERT), key: readFileSync(process.env.DEV_TLS_KEY) } }
       : {}),
   },
-  preview: { port: 7470, strictPort: true },
+  preview: { port: 7470, strictPort: true, allowedHosts: ['.trycloudflare.com'] },
   resolve: {
     dedupe: ['@babylonjs/core', '@babylonjs/loaders', '3d-tiles-renderer', '@g-ai/3d-ui', '@g-ai/ui', 'react', 'react-dom'],
     // FOSS Earth is linked from its checkout beside this organization's and used from
@@ -310,6 +313,10 @@ export default defineConfig({
     react(), copyIndexToPagesPaths(), lanOriginPlugin(), builtFrom({ describe: jsbsimBuild }), babylonBarrels(), babylonShaderChunks(),
     // npm run dev only: a page opened with ?headsetEmulator=quest3 gets an emulated VR headset (FOSS Earth's docs/agent-testing.md).
     headsetEmulator(),
+    // npm run dev only: local agent inspection bridge (`npm run agent:inspect`).
+    agentBridge(),
+    // Optional WebSocket relay for encrypted remote agent connections on dev and preview servers.
+    shareRelay(),
     // npm run dev only: /fly/test/<name> opens the Test tab with build/test-plans/<name>.json (FOSS Earth's docs/docs/test-feedback.md).
     testPlans(),
   ],

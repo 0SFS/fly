@@ -22,6 +22,9 @@ import { attachResetButton } from "@g-ai/ui";
 import { bootStep, browserReportDownloads, describeIsolation, createTestFeedbackPanel, failBoot } from "@g-ai/3d-ui/browser";
 import { getAppSettings, TOOLBAR_ACTIVITY_OUTLINE_ID, TOOLBAR_EDIT_PRIORITIES_ID } from "foss-earth/settings";
 import { openAccountSession } from "foss-earth/account";
+import type { AgentRuntime, ExposedAgentApp } from "foss-earth/agent";
+import { createCameraRecorder } from "foss-earth/record";
+import { createAgentShare } from "foss-earth/share/agent";
 import {
   getAppIdentity,
   issueReporterFromBuild,
@@ -121,6 +124,7 @@ import {
   type AircraftLodId,
   type AircraftSelection,
 } from "@0sfs/aircraft/aircraftCatalog";
+import { getFlightControllerRoleValue, stepWasmMods } from "./mods/wasmModRuntime";
 import { applyAircraftRig, readControlSurfaceState, readGearDownNorm, withGearDown, type ControlSurfaceState } from "@0sfs/aircraft/aircraftAnimation";
 import { createControlPositionReader } from "./controlPositions";
 import { createPropertySampler } from "./jsbsim/propertySampler";
@@ -207,6 +211,9 @@ import {
   type FlightWeatherState,
 } from "./hud/FlightControlPanel";
 import { createFlightControlPanel } from "./hud/createFlightControlPanel";
+import { createFlightWeather, followClouds, followFog, followPrecipitation, followSnow, type FlightWeather } from "./weather/flightWeather";
+import { createWindDriver } from "./weather/windDriver";
+import { instantInUse } from "foss-earth/sky";
 import { createAircraftSwitchOverlay } from "./hud/createAircraftSwitchOverlay";
 import { createFlightHud, type FlightHudHandle, type FlightHudMasterAp } from "./hud/flightHud";
 import { createFlightHudBar, type FlightHudBarHandle } from "./hud/createFlightHudBar";
@@ -437,6 +444,8 @@ interface FlightSessionState {
 interface FlightSessionOptions {
   runtime?: BabylonRuntime;
   canvas?: HTMLCanvasElement;
+  /** The page's weather, which outlives each aircraft. */
+  weather: FlightWeather;
   resume?: FlightSessionState;
   jsbsim?: Awaited<ReturnType<typeof createJsbsimRuntime>>;
   switching?: boolean;
@@ -499,6 +508,12 @@ export async function createFlightSimApp(
     log: options.log ?? createGameLog(), settings: getAppSettings(), identity: getAppIdentity(),
   });
   const sessionOptions: FlightSimAppOptions = { ...options, diagnostics, log: options.log ?? diagnostics.log };
+  // One for the visit, so a switch keeps Live's data. Manual by default: no source, no request, and `update` returns at once.
+  const weather = createFlightWeather({
+    settings: getAppSettings(),
+    manualWind: { windDirectionDeg: 0, windSpeedKts: 0 },
+    simTimeMs: () => instantInUse(getAppSettings(), Date.now).utcMs,
+  });
   const overlay = createAircraftSwitchOverlay(rootElement.ownerDocument.body);
   let switchStatus: FlightLoadingScreen | null = null;
   const switchLoading: FlightLoadingScreen = {
@@ -627,7 +642,7 @@ export async function createFlightSimApp(
       stage = `starting the ${selection.aircraftId} session`;
       current = await createFlightSimSession(rootElement, {
         ...sessionOptions, loadingScreen: switchLoading,
-      }, { runtime, canvas, jsbsim: prepared, resume: previous, switching: true, selection, signal: switchAbort.signal, onAircraftSwitch: switchAircraft });
+      }, { runtime, canvas, weather, jsbsim: prepared, resume: previous, switching: true, selection, signal: switchAbort.signal, onAircraftSwitch: switchAircraft });
       prepared = undefined;
       if (destroyed) { current.destroy(); return null; }
       stage = "finishing the switch";
@@ -649,7 +664,7 @@ export async function createFlightSimApp(
             if (current.alive) current.destroy(true);
             current = await createFlightSimSession(rootElement, {
               ...sessionOptions, loadingScreen: switchLoading,
-            }, { runtime, canvas, resume: previous, switching: true, selection: previous.selection, signal: switchAbort.signal, onAircraftSwitch: switchAircraft });
+            }, { runtime, canvas, weather, resume: previous, switching: true, selection: previous.selection, signal: switchAbort.signal, onAircraftSwitch: switchAircraft });
           } catch (failure) {
             recoveryError = failure;
             recordSwitchFailure(`Recovering the ${previous.selection.aircraftId} failed`, failure);
@@ -674,8 +689,9 @@ export async function createFlightSimApp(
     } finally { switching = false; }
   };
   try {
-    current = await createFlightSimSession(rootElement, sessionOptions, { onAircraftSwitch: switchAircraft });
+    current = await createFlightSimSession(rootElement, sessionOptions, { weather, onAircraftSwitch: switchAircraft });
   } catch (error) {
+    weather.dispose();
     overlay.dispose();
     if (ownsDiagnostics) diagnostics.destroy();
     throw error;
@@ -706,6 +722,7 @@ export async function createFlightSimApp(
       const alive = current.alive;
       current.destroy();
       if (!alive) current.runtime.destroy();
+      weather.dispose();
       overlay.dispose();
       switchLoading.destroy();
       if (ownsDiagnostics) {
@@ -988,6 +1005,12 @@ async function createFlightSimSession(
     if (bootstrapFailed) { if (!session.runtime) runtime.destroy(); throw new Error("Startup cancelled."); }
     bootResources.runtime = runtime;
     diagnostics.attachRuntime(runtime);
+    // Keep this a flight default. A saved choice, preset or URL still wins.
+    const temporalAvailable = runtime.renderer.mode === "webgpu" || runtime.renderer.mode === "webgl2";
+    settings.setHostDefault("renderer.upscaling", temporalAvailable ? "temporal" : "off",
+      temporalAvailable ? "Reconstruct the flight view from the recent terrain frames." : "Direct display on WebGL1.");
+    settings.setHostDefault("renderer.frameGeneration", temporalAvailable ? "extrapolate" : "off",
+      temporalAvailable ? "Update the aircraft and camera every presentation and reuse the world between renders." : "Direct display on WebGL1.");
     // The controller is the one writer of the renderer's detail target. The
     // flight's old World detail is imported into it once.
     mapDetail = createMapDetailController({ settings, deviceHints: navigatorDeviceHints, googleRecommendation: "device-hints" });
@@ -1666,13 +1689,20 @@ async function createFlightSimSession(
   }
   // The sky's exposure moves with the hour and, metered, with the light: the emitters follow it.
   let exhaustWhiteLuminance = skyWhiteLuminance();
-  const noteExhaustReferences = (): void => {
+  let lastExhaustNote: string | null | undefined = undefined;
+  let lastExhaustNoteAt = -Infinity;
+  const noteExhaustReferences = (force = false): void => {
     const note = exhaustWhiteLuminance === null ? null
       : `Not used while a sky model is on: the sky's exposure shows ${Number(exhaustWhiteLuminance.toPrecision(3)).toLocaleString("en-US")} cd/m² as white, for this as for sunlight (Sky → Exposure and display).`;
+    if (note === lastExhaustNote) return;
+    const now = performance.now();
+    if (!force && now - lastExhaustNoteAt < 500) return;
+    lastExhaustNote = note;
+    lastExhaustNoteAt = now;
     settings.setNote("osfs.exhaust.gasReferenceNits", note);
     settings.setNote("osfs.exhaust.surfaceReferenceNits", note);
   };
-  noteExhaustReferences();
+  noteExhaustReferences(true);
   stopWatching.push(runtime.sky.subscribe(() => {
     const white = skyWhiteLuminance();
     if (white === exhaustWhiteLuminance) return;
@@ -1681,7 +1711,7 @@ async function createFlightSimSession(
     engineVisuals.setSettings(readExhaustSettings());
   }), () => {
     exhaustWhiteLuminance = null;
-    noteExhaustReferences();
+    noteExhaustReferences(true);
   });
   function readSmokeSettings() {
     return {
@@ -1750,8 +1780,16 @@ async function createFlightSimSession(
     climbRate: climbRateControls ? {
       onChange: value => { inputManager.setClimbRateCommand(value); runtime.requestRender(); },
       getCommand: () => inputManager.getClimbRateCommand(),
-      climbMps: quadProfile(initialAircraftId)?.modes.normal.climbMps ?? 1,
-      descentMps: quadProfile(initialAircraftId)?.modes.normal.descentMps ?? 1,
+      get climbMps() {
+        return getFlightControllerRoleValue(aircraftId, "max-climb-mps")
+          ?? quadProfile(initialAircraftId)?.modes.normal.climbMps
+          ?? 1;
+      },
+      get descentMps() {
+        return getFlightControllerRoleValue(aircraftId, "max-descent-mps")
+          ?? quadProfile(initialAircraftId)?.modes.normal.descentMps
+          ?? 1;
+      },
     } : undefined,
     onPowerChange: initialAircraftId === "f-35b" ? ({ throttle, brake }) => {
       inputManager.setThrottleBrake(throttle, brake);
@@ -2599,6 +2637,39 @@ async function createFlightSimSession(
   let fpsSampleFrames = 0;
   let measuredFps: number | null = null;
   const weather: FlightWeatherState = { ...(session.resume?.weather ?? { windDirectionDeg: 0, windSpeedKts: 0 }) };
+  const flightWeather = session.weather;
+  flightWeather.setManualWind(weather);
+  /** Everything but motion lets the aircraft rest: turbulence, which would keep it moving, is held. */
+  let restEligible = false;
+  // Writes nothing in Manual's default calm, smooth air.
+  const windDriver = createWindDriver({
+    sdk: jsbsim.sdk,
+    weather: flightWeather,
+    holdTurbulence: () => restEligible || terrainContact.isSupportWithheld(),
+  });
+  // A reset or a restored state may carry an older wind.
+  if (typeof physicsLoop.onDiscontinuity === "function") {
+    stopWatching.push(physicsLoop.onDiscontinuity(() => windDriver.reapply()));
+  }
+  /** The height the frame last gave the wind driver: a resting aircraft stays there. */
+  let windHeightMsl = Number.NaN;
+  // The map belongs to the visit, as the weather does: an aircraft switch leaves the snow where it is.
+  stopWatching.push(followSnow(runtime, flightWeather));
+  // Haze and fog, off unless chosen: the frame then gives it the aircraft's height a few times a second.
+  const fogFollower = followFog(runtime.sky, flightWeather);
+  stopWatching.push(() => fogFollower.dispose());
+  // Cloud decks and precipitation, off unless chosen: zero meshes or frame work while off.
+  const cloudsFollower = followClouds(runtime.sky, flightWeather);
+  const precipitationFollower = followPrecipitation(runtime.sky, flightWeather);
+  let weatherSeaLevelMeters = 0;
+  let weatherSimTimeSec = 0;
+  stopWatching.push(() => cloudsFollower.dispose(), () => precipitationFollower.dispose());
+  // At rest no frame is drawn, and weather never asks for one: the new weather is judged here.
+  stopWatching.push(flightWeather.subscribe(() => {
+    if (!aircraftRest.isResting()) return;
+    windDriver.update(windHeightMsl, performance.now());
+    if (windDriver.windMovedSinceRest()) wakeFromRest("wind");
+  }));
 
   loading.setPhase("assets", { state: "loading", detail: "Loading your aircraft" });
   // The placeholder blocks stand in only when there is no mesh to show: none
@@ -2637,6 +2708,16 @@ async function createFlightSimSession(
     if (!worldRoot || floatingOrigin) return;
 
     floatingOrigin = createFloatingOrigin(runtime.scene, worldRoot);
+    const motionPort = runtime.motion;
+    if (motionPort) {
+      if (typeof motionPort.setStaticWorldMatrixProvider === "function") {
+        motionPort.setStaticWorldMatrixProvider(() => floatingOrigin?.getWorldFromEcef()?.m ?? null);
+        stopWatching.push(() => motionPort.setStaticWorldMatrixProvider?.(null));
+      }
+      const REACTIVE_MESH_RE = /cockpit-screen|^engine-exhaust$|^sky-precipitation$|^sky-cloud-layer-/i;
+      stopWatching.push(motionPort.addDynamicRoot(floatingOrigin.aircraftRoot));
+      stopWatching.push(motionPort.addReactivePredicate(mesh => REACTIVE_MESH_RE.test(mesh.name)));
+    }
     flightCompass = createFlightCompass(runtime.scene, floatingOrigin, document, () => runtime.requestRender());
     floatingOrigin.aircraftRoot.setEnabled(false);
     const definition = getAircraftDefinition(aircraftId);
@@ -3168,6 +3249,7 @@ async function createFlightSimSession(
     }
     phoneSession?.cancelHandoff();
     physicsLoop.setPaused(paused || worldLoading);
+    runtime.motion?.setPaused?.(paused);
     tireAudio.setPaused(paused || worldLoading);
     flightAudio.setHeld(paused, "pause");
     runtime.setSimRunning(!paused && !worldLoading);
@@ -3233,14 +3315,11 @@ async function createFlightSimSession(
     apply(paused);
   };
 
+  /** The pilot's Manual wind, from the Weather tab: the wind driver writes it at the next frame. */
   const applyWeather = (nextWeather: FlightWeatherState): void => {
-    wakeFromRest("weather");
     weather.windDirectionDeg = nextWeather.windDirectionDeg;
     weather.windSpeedKts = nextWeather.windSpeedKts;
-    const directionRad = (nextWeather.windDirectionDeg * Math.PI) / 180;
-    const speedFps = nextWeather.windSpeedKts * 1.68781;
-    jsbsim.sdk.setPropertyValue("atmosphere/wind-north-fps", -Math.cos(directionRad) * speedFps);
-    jsbsim.sdk.setPropertyValue("atmosphere/wind-east-fps", -Math.sin(directionRad) * speedFps);
+    flightWeather.setManualWind(weather);
   };
 
   const placeAircraftAtLocation = (location: FlightLocation, terrainHeightMeters: number | undefined): FlightState => {
@@ -3371,7 +3450,7 @@ async function createFlightSimSession(
       // A reposition is a discontinuity: new timeline, cleared queues, a fade.
       flightAudio.beginEpoch();
       engineVisuals.resetSmoke();
-      applyWeather(weather);
+      windDriver.reapply();
       resetF35bPitch();
       pitchAutoTrim = createAutoTrimState(pitchAutoTrim.enabled);
       rollAutoTrim = createAutoTrimState(rollAutoTrim.enabled);
@@ -4178,6 +4257,104 @@ async function createFlightSimSession(
     }));
     deviceLocationMarker.show(fix);
   };
+  const agentRuntime: AgentRuntime = {
+    get status() { return runtime.status; },
+    get renderer() { return runtime.renderer; },
+    get sky() { return runtime.sky; },
+    get engine() { return runtime.engine; },
+    get scene() { return runtime.scene; },
+    get geospatialCamera() { return runtime.geospatialCamera; },
+    getViewState: () => runtime.getViewState(),
+    setViewState: (partial) => {
+      const current = runtime.getViewState();
+      const latDeg = partial.latDeg ?? current?.latDeg;
+      const lonDeg = partial.lonDeg ?? current?.lonDeg;
+      if (latDeg !== undefined && lonDeg !== undefined) {
+        void teleportToLocation({
+          latDeg,
+          lonDeg,
+          ...(partial.zoomMeters !== undefined ? { zoomMeters: partial.zoomMeters } : {}),
+        });
+      } else {
+        runtime.setViewState?.(partial);
+      }
+    },
+    getTileMetrics: () => runtime.getTileMetrics?.() ?? null,
+    getOceanTiles: () => runtime.getOceanTiles?.() ?? null,
+    getMapImagery: () => runtime.getMapImagery?.() ?? null,
+    isRendering: () => runtime.isRendering?.() ?? false,
+    isStreamingTiles: () => runtime.isStreamingTiles?.() ?? false,
+    requestRender: () => runtime.requestRender(),
+  };
+  const recordStorage = {
+    getItem(key: string): string | null {
+      try { return window.localStorage.getItem(key); } catch { return null; }
+    },
+    setItem(key: string, value: string): void {
+      try { window.localStorage.setItem(key, value); } catch { /* Ignore blocked storage. */ }
+    },
+  };
+  // Track and pixel capture must observe the same presentations, including
+  // generated frames which bypass scene.render() and its after-render hook.
+  const onRecordedPresentation = (listener: () => void): (() => void) => {
+    const end = runtime.engine.onEndFrameObservable;
+    if (end?.add) {
+      const observer = end.add(listener);
+      return () => { end.remove(observer); };
+    }
+    const after = runtime.scene.onAfterRenderObservable;
+    if (!after?.add) return () => undefined;
+    const observer = after.add(listener);
+    return () => { after.remove(observer); };
+  };
+  const cameraRecorder = createCameraRecorder({
+    ports: {
+      window,
+      settings,
+      appBuild: __SOURCE_VERSION__,
+      rendererMode: () => runtime.renderer.mode,
+      getCanvas: () => runtime.engine.getRenderingCanvas?.() ?? canvas,
+      getFps: () => typeof runtime.engine.getFps === "function" ? runtime.engine.getFps() : null,
+      isStreamingTiles: () => runtime.isStreamingTiles?.() ?? false,
+      captureCamera: () => runtime.captureNavigationSnapshot?.() ?? null,
+      restoreCamera: snapshot => runtime.restoreNavigationSnapshot?.(snapshot) ?? false,
+      getViewState: () => {
+        const view = runtime.getViewState?.() ?? null;
+        if (view) return view;
+        const st = physicsLoop.getLatestState() ?? initialState;
+        return {
+          latDeg: st.latDeg,
+          lonDeg: st.lonDeg,
+          zoomMeters: Math.max(10, st.altMeters),
+          pitchDeg: (st.pitchRad * 180) / Math.PI,
+          headingDeg: ((st.headingRad * 180) / Math.PI + 360) % 360,
+        };
+      },
+      setViewState: partial => agentRuntime.setViewState(partial),
+      requestRender: () => runtime.requestRender(),
+      getSkyEnvironment: () => runtime.sky?.getEnvironment?.() ?? null,
+      subscribeAfterRender: onRecordedPresentation,
+      subscribeEndFrame: onRecordedPresentation,
+      nowMs: () => performance.now(),
+      storage: recordStorage,
+    },
+    load: () => import("foss-earth/record/feature"),
+  });
+  stopWatching.push(() => cameraRecorder.dispose());
+
+  const agentHost: ExposedAgentApp = { settings, runtime: agentRuntime, diagnostics, recorder: cameraRecorder.agent };
+  if (import.meta.env.DEV) {
+    const agentRoot = globalThis as { __fossEarthAgentHost?: ExposedAgentApp };
+    agentRoot.__fossEarthAgentHost = agentHost;
+    stopWatching.push(() => { if (agentRoot.__fossEarthAgentHost === agentHost) delete agentRoot.__fossEarthAgentHost; });
+  }
+  const agentShare = createAgentShare({
+    app: { window, agent: agentHost, build: __SOURCE_VERSION__, appName: "0SFS" },
+    load: () => import("foss-earth/share/agent-feature"),
+  });
+  stopWatching.push(() => agentShare.dispose());
+
+  const visiblePanelTabs = new Set<string>();
   controlPanel = createFlightControlPanel(panelRoot, createPanelSnapshot(), {
     createSection: ui.section,
     settings,
@@ -4199,6 +4376,19 @@ async function createFlightSimSession(
     bugReportTab: bugReportPanel.element,
     testFeedbackTab: getTestFeedbackElement(),
     cameraTab: isDroneAircraftId(aircraftId) ? droneCameraTab() ?? undefined : undefined,
+    shareTab: agentShare.element,
+    recordTab: cameraRecorder.element,
+    onTabVisibility: (tabId, visible) => {
+      if (visible) {
+        const wasEmpty = visiblePanelTabs.size === 0;
+        visiblePanelTabs.add(tabId);
+        if (wasEmpty) controlPanel?.update(createPanelSnapshot(physicsLoop.getLatestState() ?? initialState));
+      } else {
+        visiblePanelTabs.delete(tabId);
+      }
+      if (tabId === "share" && visible) agentShare.shown();
+      if (tabId === "record" && visible) cameraRecorder.shown();
+    },
     onBugReportShow: () => bugReportPanel.show(),
     interfaceSections,
     initialWeather: weather,
@@ -4208,6 +4398,7 @@ async function createFlightSimSession(
     location: flightLocation,
     locationSearchSection: { id: "search", title: settings.getSectionTitle("location", "search"), element: locationSearchParameters.element, defaultOpen: false },
     onWeatherChange: applyWeather,
+    weather: flightWeather,
     onPausedChange: (paused) => requestPaused(paused, setSimulationPaused),
     onNewFlight: startNewFlight,
     onSharedSettingsPatch: patch => {
@@ -4584,6 +4775,7 @@ async function createFlightSimSession(
       && terrainContact.getRelocationProposal() === null && !lastApResult.engaged && !pilot.isOut()
       && !(inputManager.hasActiveFlightInput() || localStartHeld || flightHud.isPilotHolding())
       && enginesStill(surfaces) && touchingGround(jsbsim.sdk, contactPrefixes());
+    restEligible = eligible;
     // Motion and pose say nothing about an aircraft that cannot rest: they are read only for one that can.
     if (!eligible) { aircraftRest.observe(INELIGIBLE_FOR_REST, dtSeconds); return; }
     const pose = [surfaces.aileronLeftRad, surfaces.aileronRightRad, surfaces.elevatorRad, surfaces.rudderRad,
@@ -4591,6 +4783,7 @@ async function createFlightSimSession(
       surfaces.stovlPositionNorm ?? 0, surfaces.nozzlePitchRad ?? 0, surfaces.nozzleYawRad ?? 0];
     if (!aircraftRest.observe({ eligible, ...readAircraftMotion(jsbsim.sdk), pose }, dtSeconds)) return;
     flightLog.info("sim", "At rest: drawing frames only on demand until something moves the aircraft");
+    windDriver.noteRest();
     restSettings = new Map(settings.list().filter(spec => spec.id.startsWith("osfs.")).map(spec => [spec.id, settingValue(spec.id)]));
     physicsLoop.setPaused(true);
     tireAudio.setPaused(true);
@@ -4860,11 +5053,26 @@ async function createFlightSimSession(
           commandNorm: pitchOut?.useExternalCommand ? pitchOut.elevatorCmdNorm : 0,
         } : undefined,
       );
+      if (climbRateControls) {
+        const climbNorm = pilot.isOut() ? 0 : inputManager.getClimbRateCommand();
+        const throttleFromClimb = Math.max(0, Math.min(1, 0.5 + 0.5 * climbNorm));
+        try { jsbsim.sdk.setPropertyValue("fcs/throttle-cmd-norm", throttleFromClimb); } catch { /* optional */ }
+      }
+      stepWasmMods({
+        dtSeconds: physicsDt,
+        sdk: jsbsim.sdk,
+        aircraftId,
+        terrainMeters: terrainContact.isTerrainIgnored() ? null : latestTerrainMeters,
+      });
       appliedControls = { ...commanded };
       return contact;
     });
     frameProfiler.add("flight/physics", physicsStarted);
     sectionStarted = frameProfiler.clock();
+    // For the next steps, never inside one. Turbulence alone never wakes a resting aircraft.
+    windHeightMsl = displayState.altMeters;
+    windDriver.update(windHeightMsl, frameNow);
+    if (aircraftRest.isResting() && windDriver.windMovedSinceRest()) wakeFromRest("wind");
     const feedbackHeld = inputManager.isPaused() || terrainBlocked || !!physicsLoop.getFault() || aircraftRest.isResting();
     tireAudio.setPaused(feedbackHeld);
     const slipPowerWatts = slipAudio.takeMeanPowerWatts();
@@ -5001,6 +5209,7 @@ async function createFlightSimSession(
     if (aircraftModel) {
       const surfaceState = readControlSurfaceState(jsbsim.sdk, aircraftId, {
         nozzlePositionNorm: engineVisuals.nozzlePositionNorm(),
+        articulationProperties: rig?.articulationProperties,
       });
       if (rig) applyAircraftRig(rig, surfaceState, deltaSeconds, {
         simulationHeld: feedbackHeld,
@@ -5038,12 +5247,32 @@ async function createFlightSimSession(
     if (now - lastPanelUpdateMs >= 100) {
       sectionStarted = frameProfiler.clock();
       lastPanelUpdateMs = now;
-      controlPanel?.update(createPanelSnapshot(displayState));
+      flightWeather.update(displayState.latDeg, displayState.lonDeg, now);
+      if (fogFollower.on || cloudsFollower.on || precipitationFollower.on) {
+        weatherSeaLevelMeters = seaLevelMeters(seaLevel, settings, runtime.status.mode, displayState.latDeg, displayState.lonDeg) ?? 0;
+        if (fogFollower.on) fogFollower.update(displayState.altMeters, weatherSeaLevelMeters);
+      }
+      if (visiblePanelTabs.size > 0) controlPanel?.update(createPanelSnapshot(displayState));
       const armament = armamentState();
       if (armament) armamentWidget?.update(armament);
       hudBar?.update(displayState, runtime.status, measuredFps, displayPaused(), sampledSurfaceHeight);
-      mapPanel.update(runtime.status);
+      if (visiblePanelTabs.has("basemap")) mapPanel.update(runtime.status);
       frameProfiler.add("flight/panels", sectionStarted);
+    }
+    if (cloudsFollower.on || precipitationFollower.on) {
+      if (!displayPaused()) weatherSimTimeSec += Math.min(Math.max(deltaSeconds, 0), 0.25);
+      if (cloudsFollower.on) cloudsFollower.update(weatherSeaLevelMeters, weatherSimTimeSec);
+      if (precipitationFollower.on) {
+        const fpsToMps = 0.3048;
+        precipitationFollower.update(
+          displayState.altMeters,
+          weatherSeaLevelMeters,
+          displayState.northVelocityFps * fpsToMps,
+          displayState.eastVelocityFps * fpsToMps,
+          displayState.verticalSpeedFps * fpsToMps,
+          weatherSimTimeSec,
+        );
+      }
     }
     sectionStarted = frameProfiler.clock();
     flightRecorder.sample(jsbsim.sdk);
@@ -5294,7 +5523,7 @@ async function createFlightSimSession(
       ...spawn, ...startAttitude, altMeters: engineTest ? terrain.groundHeightMeters ?? terrain.altitudeMeters : terrain.altitudeMeters,
     }, terrain.groundHeightMeters);
     if (!state) throw new Error("Missing initial engine or flight state.");
-    if (session.resume) applyWeather(weather);
+    if (session.resume) windDriver.reapply();
     followControlLaw();
     // RunIC/saved restoration may restore the native scheduler flag. The
     // persisted assist request owns it, while feedback remains observational.

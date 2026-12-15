@@ -225,29 +225,41 @@ describe("JSBSim multirotor bridge", () => {
   });
 });
 
+/** A real JSBSim drone from the sibling mod repository, hovering at 10 m over ground at sea level, with its bridge. */
+async function startRealDrone(directory: string) {
+  const manifest = JSON.parse(readFileSync(new URL(`../../../../${directory}/public/0sfs-mod.json`, import.meta.url), "utf8"));
+  const sdk = await JSBSimSdk.create({ moduleUrl: wasmModuleUrl, wasmUrl: wasmBinaryUrl,
+    persistence: { enabled: false }, log: { console: false, stripAnsi: true } });
+  try {
+    sdk.configurePaths({ rootDir: "/runtime", aircraftPath: "aircraft", enginePath: "engine", systemsPath: "systems" });
+    for (const file of manifest.jsbsimFiles as string[]) sdk.writeDataFile(file,
+      readFileSync(new URL(`../../../../${directory}/public/jsbsim-data/${file}`, import.meta.url), "utf8"));
+    const id = manifest.aircraft.definitions[0].id;
+    expect(sdk.loadModel(manifest.aircraft.fdmProfiles[id].model)).toBe(true);
+    sdk.setDt(PHYSICS_DT);
+    const initialProperties: Record<string, number> = {
+      "ic/lat-geod-deg": 45, "ic/long-gc-deg": -93, "ic/h-sl-ft": 10 / .3048,
+      "ic/terrain-elevation-ft": 0, "ic/phi-deg": 0, "ic/theta-deg": 0, "ic/psi-true-deg": 0, "ic/vc-kts": 0,
+      ...manifest.aircraft.fdmProfiles[id].initialProperties,
+    };
+    const initialBatch = sdk.createPropertyBatch(Object.keys(initialProperties), { create: true });
+    try { initialBatch.write(Object.values(initialProperties)); expect(sdk.runIc()).toBe(true); }
+    finally { initialBatch.dispose(); }
+    const create = vi.spyOn(sdk, "createPropertyBatch");
+    const model = createDroneFlightModel(sdk, { ...manifest.quad, propeller: resolveQuadPropeller(manifest.quad), properties: common.quadcopter.properties });
+    return { sdk, model, create };
+  } catch (error) {
+    sdk.destroy();
+    throw error;
+  }
+}
+
 describe("bridge with real JSBSim aircraft", () => {
   it.each(["DJI-Mini2", "DJI-Air-2S"])("reads every required property and holds %s airborne", async directory => {
-    const manifest = JSON.parse(readFileSync(new URL(`../../../../${directory}/public/0sfs-mod.json`, import.meta.url), "utf8"));
-    const sdk = await JSBSimSdk.create({ moduleUrl: wasmModuleUrl, wasmUrl: wasmBinaryUrl,
-      persistence: { enabled: false }, log: { console: false, stripAnsi: true } });
-    let model: DroneFlightModel | null = null;
+    const started = await startRealDrone(directory);
+    const { sdk, create } = started;
+    let model: DroneFlightModel | null = started.model;
     try {
-      sdk.configurePaths({ rootDir: "/runtime", aircraftPath: "aircraft", enginePath: "engine", systemsPath: "systems" });
-      for (const file of manifest.jsbsimFiles as string[]) sdk.writeDataFile(file,
-        readFileSync(new URL(`../../../../${directory}/public/jsbsim-data/${file}`, import.meta.url), "utf8"));
-      const id = manifest.aircraft.definitions[0].id;
-      expect(sdk.loadModel(manifest.aircraft.fdmProfiles[id].model)).toBe(true);
-      sdk.setDt(PHYSICS_DT);
-      const initialProperties: Record<string, number> = {
-        "ic/lat-geod-deg": 45, "ic/long-gc-deg": -93, "ic/h-sl-ft": 10 / .3048,
-        "ic/terrain-elevation-ft": 0, "ic/phi-deg": 0, "ic/theta-deg": 0, "ic/psi-true-deg": 0, "ic/vc-kts": 0,
-        ...manifest.aircraft.fdmProfiles[id].initialProperties,
-      };
-      const initialBatch = sdk.createPropertyBatch(Object.keys(initialProperties), { create: true });
-      try { initialBatch.write(Object.values(initialProperties)); expect(sdk.runIc()).toBe(true); }
-      finally { initialBatch.dispose(); }
-      const create = vi.spyOn(sdk, "createPropertyBatch");
-      model = createDroneFlightModel(sdk, { ...manifest.quad, propeller: resolveQuadPropeller(manifest.quad), properties: common.quadcopter.properties });
       expect(create.mock.results[0].value.missing).toEqual([]);
       const initial = model.read(0)!;
       expect(initial).not.toBeNull();
@@ -263,6 +275,37 @@ describe("bridge with real JSBSim aircraft", () => {
       }
       expect(sdk.getPropertyValue("position/h-sl-ft") * .3048).toBeCloseTo(10, 1);
       expect(model.telemetry().rpm.every(rpm => rpm > 0)).toBe(true);
-    } finally { model?.dispose(); sdk.destroy(); }
+    } finally { model?.dispose(); sdk.destroy(); model = null; }
+  });
+
+  it("drifts downwind in a steady 10 kt wind, and holds still in calm air", async () => {
+    /** Where the hovering drone is after `seconds`, in metres north and east of where it started, with the wind toward the east. */
+    const hover = async (windEastFps: number, seconds: number) => {
+      const { sdk, model } = await startRealDrone("DJI-Mini2");
+      try {
+        // As the wind driver writes it: from the frame, before the steps.
+        sdk.setPropertyValue("atmosphere/wind-east-fps", windEastFps);
+        const latDeg = sdk.getPropertyValue("position/lat-geod-deg");
+        const lonDeg = sdk.getPropertyValue("position/long-gc-deg");
+        for (let step = 0; step < seconds / PHYSICS_DT; step++) {
+          expect(model.read(0)?.reset).toBe(false);
+          model.step(flight, true);
+          expect(sdk.run()).toBe(true);
+        }
+        const metersPerDegree = 6_371_000 * Math.PI / 180;
+        return {
+          north: (sdk.getPropertyValue("position/lat-geod-deg") - latDeg) * metersPerDegree,
+          east: (sdk.getPropertyValue("position/long-gc-deg") - lonDeg) * metersPerDegree * Math.cos(latDeg * Math.PI / 180),
+          heightMeters: sdk.getPropertyValue("position/h-sl-ft") * .3048,
+        };
+      } finally { model.dispose(); sdk.destroy(); }
+    };
+    // Measured: under 10 µm in calm air; about 0.45 m east in the wind, which the velocity hold then stops.
+    const calm = await hover(0, 3);
+    expect(Math.hypot(calm.north, calm.east)).toBeLessThan(0.01);
+    const windy = await hover(10 * 1852 / 3600 / .3048, 3);
+    expect(windy.east).toBeGreaterThan(0.2);
+    expect(Math.abs(windy.north)).toBeLessThan(0.02);
+    expect(windy.heightMeters).toBeCloseTo(10, 1);
   });
 });

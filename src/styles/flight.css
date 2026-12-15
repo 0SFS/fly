@@ -1579,3 +1579,75 @@ html[data-world-edges="flush"] .flight-toolbar-instruments :where(.flight-hud__t
   --drone-right: var(--flight-hud-right);
   --drone-bottom: var(--flight-controls-bottom);
 }
+
+/* Generic Flight Controller parameter tab */
+.flight-panel__fc-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.flight-panel__fc-toolbar .flight-panel__command {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.flight-panel__fc-param {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.35rem 0;
+}
+.flight-panel__fc-param + .flight-panel__fc-param {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.flight-panel__fc-param-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.flight-panel__fc-param-label {
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+.flight-panel__fc-param-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.flight-panel__fc-number {
+  width: 4.5rem;
+  padding: 0.16rem 0.35rem;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(10, 16, 24, 0.72);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+  text-align: right;
+}
+.flight-panel__fc-unit {
+  font-size: 0.75rem;
+  opacity: 0.72;
+  min-width: 1.8rem;
+}
+.flight-panel__fc-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  cursor: pointer;
+}
+.flight-panel__fc-reset:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.flight-panel__fc-range {
+  width: 100%;
+}

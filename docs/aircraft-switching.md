@@ -43,7 +43,9 @@ replaces the request, so a mod that arrives later does not switch the aircraft.
 - Suspend the current flight and hide its aircraft before loading. Place the
   circular indicator at the old aircraft's projected position, or use its central
   fallback when that position is outside the viewport. Keep location, weather
-  and camera mode across replacement.
+  and camera mode across replacement. The weather is the page's: a switch keeps
+  its data and sends no request, and the new aircraft's first frame writes its
+  wind and turbulence.
 - Resume remains blocked through keyboard, gamepad, phone and both pause
   buttons until target terrain/session setup and the actual model are ready.
   Completion stays paused and saves the new aircraft's flight state.

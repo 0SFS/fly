@@ -213,9 +213,6 @@ export function createFlightHudBar(container: HTMLElement, options: FlightHudBar
     onToggle: options.onInputMethodClick,
   });
 
-  rendererButton.classList.toggle("hud-chip--good", options.rendererMode === "webgpu");
-  rendererButton.classList.toggle("hud-chip--bad", options.rendererMode !== "webgpu");
-
   let paused = false;
   const updatePauseState = (nextPaused: boolean): void => {
     paused = nextPaused;
@@ -346,7 +343,8 @@ export function createFlightHudBar(container: HTMLElement, options: FlightHudBar
       const heading = String(headingDeg).padStart(3, "0");
       fpsText = fps === null ? "\u2014" : String(Math.round(fps));
       if (layout === "classic") {
-        fpsButton.textContent = `FPS ${fpsText}`;
+        const nextFpsLabel = `FPS ${fpsText}`;
+        if (fpsButton.textContent !== nextFpsLabel) fpsButton.textContent = nextFpsLabel;
         // Over Google 3D Tiles the aircraft flies at ellipsoid heights; the readout takes sea level's away.
         position.update({
           latDeg: state.latDeg, lonDeg: state.lonDeg, altitudeMeters: state.altMeters, groundHeightMeters,

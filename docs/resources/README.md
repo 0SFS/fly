@@ -62,7 +62,7 @@ exchange throughput for frame latency.
 
 Power and temperature are cross-resource outcomes. Reduced instrumented CPU
 time, more idle workers, or higher FPS alone do not establish energy savings.
-Use the existing [flight/power protocol](../benchmark-routes.md) and shared
+Use the existing [flight/power protocol](../benchmark-routes.html) and shared
 [benchmark interference policy](https://github.com/foss-earth/research/blob/main/docs/validation/benchmark-interference.md)
 for a future measurement. Record power mode and observable thermal/drift
 conditions, interleave comparable candidates and retain uncertainty. There is
@@ -85,7 +85,7 @@ workload, rate, build, device and qualification limits.
 | [28 October handoff](../performance/2026-10-28/session-handoff.md) | Links to retained and rejected component microbenchmarks; its session restrictions are historical context |
 | [Audio implementation ledger](https://github.com/0SFS/sound/blob/main/docs/validation/audio-implementation-ledger.md) | Implemented versus unqualified audio capabilities |
 | [Collision comparison](https://github.com/0SFS/ground-contact/blob/main/docs/validation/collision-geometry-cost-quality.md) | Query-specific geometry cost/accuracy evidence and limitations |
-| [Flight benchmark routes](../benchmark-routes.md) | Reproduction protocol, unresolved route coverage/tracking qualification and existing harnesses |
+| [Flight benchmark routes](../benchmark-routes.html) | Reproduction protocol, unresolved route coverage/tracking qualification and existing harnesses |
 
 First close attribution gaps that block a decision: whole-main-thread work beyond
 instrumented sections, worker/WASM/native memory, unobserved network sizes and

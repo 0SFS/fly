@@ -21,7 +21,7 @@
  *   --set=sky.atmosphere.aerialPerspective=off or --set=map.ocean=flat. Credentials are refused.
  * --build-only prepares dist without starting Chrome; use the same --out with --no-build to measure later.
  * Routes are headed by default, at 1280x720 CSS px and the display's pixel ratio.
- * --headless is an explicitly labelled diagnostic override. See docs/benchmark-routes.md.
+ * --headless is an explicitly labelled diagnostic override. See docs/benchmark-routes.html.
  *   runs: webgpu-webgpu, webgpu-canvas2d, webgl2-canvas2d (globe renderer, then attitude indicator renderer)
  *   A run ending in -ubo, such as webgl2-webgl2-ubo, draws WebGL2 with uniform buffers on, as phones do. Babylon
  *   turns them off for every Mac Chrome user agent, so that run hides "Mac OS" in the user agent from the page.
@@ -61,7 +61,7 @@ const runNames = arg("runs", "webgpu-webgpu,webgpu-canvas2d,webgl2-canvas2d").sp
 for (const name of runNames) if (!RUNS[name]) throw new Error(`Unknown run ${name}; choose from ${Object.keys(RUNS).join(", ")}`);
 if (new Set(runNames).size !== runNames.length) throw new Error("Run configurations must be unique.");
 const googleKey = route && !buildOnly ? await flightGoogleKey() : null;
-if (route && !buildOnly && !googleKey) throw new Error("A W0 route needs GOOGLE_3D_TILES_KEY in the environment or an agreed .env.local file (legacy FOSS_EARTH_GOOGLE_KEY is accepted; see docs/benchmark-routes.md).");
+if (route && !buildOnly && !googleKey) throw new Error("A W0 route needs GOOGLE_3D_TILES_KEY in the environment or an agreed .env.local file (legacy FOSS_EARTH_GOOGLE_KEY is accepted; see docs/benchmark-routes.html).");
 const safe = value => redactFlightProfile(value, [googleKey]);
 
 const dist = path.join(out, "dist");
