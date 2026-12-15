@@ -1691,7 +1691,9 @@ async function createFlightSimSession(
   let exhaustWhiteLuminance = skyWhiteLuminance();
   let lastExhaustNote: string | null | undefined = undefined;
   let lastExhaustNoteAt = -Infinity;
+  let panelTabsOpen = false;
   const noteExhaustReferences = (force = false): void => {
+    if (!force && !panelTabsOpen) return;
     const note = exhaustWhiteLuminance === null ? null
       : `Not used while a sky model is on: the sky's exposure shows ${Number(exhaustWhiteLuminance.toPrecision(3)).toLocaleString("en-US")} cd/m² as white, for this as for sunlight (Sky → Exposure and display).`;
     if (note === lastExhaustNote) return;
@@ -1781,12 +1783,12 @@ async function createFlightSimSession(
       onChange: value => { inputManager.setClimbRateCommand(value); runtime.requestRender(); },
       getCommand: () => inputManager.getClimbRateCommand(),
       get climbMps() {
-        return getFlightControllerRoleValue(aircraftId, "max-climb-mps")
+        return getFlightControllerRoleValue(initialAircraftId, "max-climb-mps")
           ?? quadProfile(initialAircraftId)?.modes.normal.climbMps
           ?? 1;
       },
       get descentMps() {
-        return getFlightControllerRoleValue(aircraftId, "max-descent-mps")
+        return getFlightControllerRoleValue(initialAircraftId, "max-descent-mps")
           ?? quadProfile(initialAircraftId)?.modes.normal.descentMps
           ?? 1;
       },
@@ -4382,9 +4384,14 @@ async function createFlightSimSession(
       if (visible) {
         const wasEmpty = visiblePanelTabs.size === 0;
         visiblePanelTabs.add(tabId);
-        if (wasEmpty) controlPanel?.update(createPanelSnapshot(physicsLoop.getLatestState() ?? initialState));
+        panelTabsOpen = true;
+        if (wasEmpty) {
+          noteExhaustReferences(true);
+          controlPanel?.update(createPanelSnapshot(physicsLoop.getLatestState() ?? initialState));
+        }
       } else {
         visiblePanelTabs.delete(tabId);
+        panelTabsOpen = visiblePanelTabs.size > 0;
       }
       if (tabId === "share" && visible) agentShare.shown();
       if (tabId === "record" && visible) cameraRecorder.shown();

@@ -51,6 +51,13 @@ export function createTerrainOverlapNotice(document: Document) {
   document.body.append(card);
   let state: TerrainOverlapNoticeState | null = null;
   let disposed = false;
+  let cardHidden = true;
+  let lastCompact = false;
+  let lastHeading = "Inside terrain";
+  let lastMessage = "";
+  let lastTeleportHidden = true;
+  let lastTeleportLabel = "Move up";
+  let lastResumeLabel = "Stay here";
   resume.addEventListener("click", () => { state?.onResume(); });
   teleport.addEventListener("click", () => { state?.onTeleport?.(); });
   // Camera gestures stay available everywhere outside this card. Releases
@@ -61,21 +68,46 @@ export function createTerrainOverlapNotice(document: Document) {
   return {
     update(next: TerrainOverlapNoticeState | null): void {
       if (disposed) return;
+      if (next === null && state === null) return;
       state = next;
-      setHidden(card, next === null);
-      const compact = next?.compact === true;
-      card.classList.toggle("flight-terrain-overlap--compact", compact);
-      setHidden(title, compact);
-      const heading = next?.title ?? "Inside terrain";
-      if (title.textContent !== heading) title.textContent = heading;
-      setHidden(resume, compact);
-      // Keep the same buttons and focus across telemetry/terrain updates.
-      if (message.textContent !== (next?.message ?? "")) message.textContent = next?.message ?? "";
-      setHidden(teleport, !next?.onTeleport);
-      const label = next?.teleportLabel ?? "Move up";
-      if (teleport.textContent !== label) teleport.textContent = label;
-      const resumeLabel = next?.resumeLabel ?? "Stay here";
-      if (resume.textContent !== resumeLabel) resume.textContent = resumeLabel;
+      const nextHidden = next === null;
+      if (cardHidden !== nextHidden) {
+        cardHidden = nextHidden;
+        setHidden(card, nextHidden);
+      }
+      if (nextHidden) return;
+      const compact = next.compact === true;
+      if (lastCompact !== compact) {
+        lastCompact = compact;
+        card.classList.toggle("flight-terrain-overlap--compact", compact);
+        setHidden(title, compact);
+        setHidden(resume, compact);
+      }
+      const heading = next.title ?? "Inside terrain";
+      if (lastHeading !== heading) {
+        lastHeading = heading;
+        title.textContent = heading;
+      }
+      const nextMessage = next.message ?? "";
+      if (lastMessage !== nextMessage) {
+        lastMessage = nextMessage;
+        message.textContent = nextMessage;
+      }
+      const teleportHidden = !next.onTeleport;
+      if (lastTeleportHidden !== teleportHidden) {
+        lastTeleportHidden = teleportHidden;
+        setHidden(teleport, teleportHidden);
+      }
+      const label = next.teleportLabel ?? "Move up";
+      if (lastTeleportLabel !== label) {
+        lastTeleportLabel = label;
+        teleport.textContent = label;
+      }
+      const resumeLabel = next.resumeLabel ?? "Stay here";
+      if (lastResumeLabel !== resumeLabel) {
+        lastResumeLabel = resumeLabel;
+        resume.textContent = resumeLabel;
+      }
     },
     /** What the card shows and offers, in one line for a bug report; null while hidden. */
     describe(): string | null {
