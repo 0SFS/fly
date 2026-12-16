@@ -30,7 +30,7 @@ export interface JsbsimRuntimeOptions {
   /** For an aircraft that offers a choice; default its first. */
   engineModel?: EngineModelId;
   bootstrap?: Omit<C172BootstrapOptions, "engineModel">;
-  /** Native steps per simulated second; the flight's loop and consumers use the same. Default 60 Hz, never 120 unless asked. */
+  /** Preferred fixed step rate. An aircraft can declare a required rate for its model. */
   physicsHz?: PhysicsHz;
   onProgress?: (progress: JsbsimLoadProgress) => void;
   onLog?: (stream: "stdout" | "stderr", message: string) => void;
@@ -48,10 +48,14 @@ export interface JsbsimRuntime {
 
 export async function createJsbsimRuntime(options: JsbsimRuntimeOptions = {}): Promise<JsbsimRuntime> {
   const aircraftId = options.aircraftId ?? "cessna-172";
-  const physicsHz = options.physicsHz ?? DEFAULT_PHYSICS_HZ;
-  if (!isPhysicsHz(physicsHz)) throw new Error("Unsupported physics rate: " + String(physicsHz) + " Hz");
+  const preferred = options.physicsHz ?? DEFAULT_PHYSICS_HZ;
+  if (!isPhysicsHz(preferred)) throw new Error("Unsupported physics rate: " + String(preferred) + " Hz");
   if (!isAircraftId(aircraftId)) throw new Error("Unsupported aircraft: " + aircraftId);
   const engineModel = resolveEngineModel(aircraftId, options.engineModel)?.id ?? null;
+  const profile = getFdmProfile(aircraftId, engineModel ?? undefined);
+  // Resolve one clock for the model and loop without changing saved preferences.
+  const physicsHz = profile.requiresPhysicsHz ?? preferred;
+  if (!isPhysicsHz(physicsHz)) throw new Error("Unsupported aircraft physics rate: " + String(physicsHz));
   const identity: JsbsimRuntimeIdentity = {
     aircraftId,
     engineModel,
@@ -63,7 +67,6 @@ export async function createJsbsimRuntime(options: JsbsimRuntimeOptions = {}): P
     moduleUrl: wasmModuleUrl, wasmUrl: wasmBinaryUrl,
     persistence: { enabled: false }, log: { console: false, stripAnsi: true },
   });
-  const profile = getFdmProfile(aircraftId, engineModel ?? undefined);
   const dataPromise = profile.dataSource?.kind === "mod"
     ? (async () => {
       const found = options.findMod?.(profile.dataSource?.modId ?? "") ?? null;

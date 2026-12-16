@@ -41,3 +41,24 @@ export function cameraAttitudeView(camera: Camera | null | undefined): AttitudeV
   const r: Vec3 = [d[1] * f[2] - d[2] * f[1], d[2] * f[0] - d[0] * f[2], d[0] * f[1] - d[1] * f[0]];
   return [f[0], r[0], d[0], f[1], r[1], d[1], f[2], r[2], d[2]];
 }
+
+/** Heading of the displayed view. A vertical view retains its last compass bearing. */
+export function createViewHeading() {
+  let heading = 0, known = false, missing = 0;
+  return (view: AttitudeView | null, dt: number, poleHeading?: number) => {
+    if (view) {
+      const n = view[0]!, e = view[3]!;
+      let next = NaN;
+      if (Math.hypot(n, e) >= 1e-4) next = Math.atan2(e, n);
+      else if (poleHeading !== undefined) next = poleHeading;
+      else if (known) next = heading;
+      else if (Math.hypot(view[1]!,view[4]!) >= .5) next = Math.atan2(-view[1]!,view[4]!);
+      if (Number.isFinite(next)) {
+        heading = Math.atan2(Math.sin(next),Math.cos(next));
+        known = true;
+        missing = 0;
+      } else missing += dt;
+    } else missing += dt;
+    return { cameraHeadingRad: heading, cameraHeadingValid: known && missing <= .2 };
+  };
+}

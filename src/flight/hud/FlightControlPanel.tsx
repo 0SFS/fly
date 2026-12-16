@@ -101,6 +101,7 @@ import type { AircraftDamageSnapshot } from "../damage/aircraftDamage";
 import { SharedSettingsPanel, type SharedSettingsPanelState } from "../multiplayer/SharedSettingsPanel";
 import type { SharedSettingsPatch } from "@0sfs/multiplayer/sharedSettings";
 import { ModsTab } from "../mods/ModsTab";
+import { getModHealth, hasModDiagnostics, subscribeModHealth } from "../mods/modHealth";
 import { FlightControllerTab } from "./FlightControllerTab";
 import { getFlightControllerParameters, subscribeFlightControllerParameters } from "../mods/wasmModRuntime";
 import { SpaceTab } from "../space/SpaceTab";
@@ -893,8 +894,18 @@ function RegistryControls({ settings, ids }: { settings: SettingsRegistry; ids: 
  * registry, then this draws the parameters that mode uses with the same
  * shared controls. Show all parameters lists every one, with its reset.
  */
-function KeyboardModeParameters({ settings, parameters }: { settings: SettingsRegistry; parameters: FlightParameterStore }) {
+function KeyboardModeParameters({ settings, parameters, velocity }: {
+  settings: SettingsRegistry;
+  parameters: FlightParameterStore;
+  velocity: boolean;
+}) {
   const { mode } = useKeyboardStickSettings(parameters);
+  if (velocity && mode === "assist") {
+    return <p className="flight-panel__hint">
+      This aircraft controls its own body rates. The keys send velocity commands directly.
+      Your flight assist setting stays saved for other aircraft.
+    </p>;
+  }
   const fields = KEYBOARD_STICK_MODES.some(choice => choice.id === mode) ? KEYBOARD_MODE_PARAMETERS[mode] : [];
   return <RegistryControls settings={settings} ids={[...fields, "expo"].map(field => `osfs.input.keyboard.${field}`)} />;
 }
@@ -1028,7 +1039,9 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
     () => getFlightControllerParameters(props.snapshot.aircraftId),
     () => getFlightControllerParameters(props.snapshot.aircraftId),
   );
-  const hasFlightController = fcParameters.length > 0;
+  const showHealth = useSyncExternalStore(subscribeModHealth, () =>
+    hasModDiagnostics(props.snapshot.aircraftId) || getModHealth(props.snapshot.aircraftId).length > 0);
+  const hasFlightController = fcParameters.length > 0 || showHealth;
   const space = useSyncExternalStore(subscribeSpaceSession, getSpaceSnapshot, getSpaceSnapshot);
   const additionalTabs = useMemo(() => TAB_DEFINITIONS.filter(tab =>
     (tab.id !== "armament" || hasArmament)
@@ -1174,7 +1187,8 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
                   </ParameterSection>
                   <ParameterSection settings={props.settings} tab="controls" section="keys" />
                   <ParameterSection settings={props.settings} tab="controls" section="keyboard" afterControls>
-                    <KeyboardModeParameters settings={props.settings} parameters={props.parameters} />
+                    <KeyboardModeParameters settings={props.settings} parameters={props.parameters}
+                      velocity={getAircraftDefinition(props.snapshot.aircraftId).controls?.horizontal === "velocity"} />
                   </ParameterSection>
                   <ParameterSection settings={props.settings} tab="controls" section="orbit" />
                   <ParameterSection settings={props.settings} tab="controls" section="feedback" />

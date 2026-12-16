@@ -1,3 +1,4 @@
+import { getModHealth, subscribeModHealth } from "../mods/modHealth";
 import { useMemo, useSyncExternalStore } from "react";
 import { RotateCcw } from "lucide-react";
 import type { AircraftId } from "@0sfs/aircraft/aircraftIds";
@@ -15,6 +16,31 @@ function formatStepValue(value: number, step: number): string {
 }
 
 export function FlightControllerTab({ aircraftId }: { aircraftId: AircraftId }) {
+  const health = useSyncExternalStore(subscribeModHealth, () => getModHealth(aircraftId));
+  const banner = health.length === 0
+    ? <p className="flight-panel__hint" role="status">No active module faults reported</p>
+    : <div className="flight-panel__health">
+        {health.map(row => (
+          <section key={row.modId + "/" + row.code} className={"flight-panel__fault is-" + row.severity}>
+            <div role={row.severity === "error" ? "alert" : "status"}>
+              <strong>{row.severity === "warn" ? "Warning" : row.severity === "error" ? "Error" : "Info"}</strong>
+              {" · "}{row.code}
+              <div>{row.message}</div>
+            </div>
+            <small>{row.modId} · {row.durationSec.toFixed(1)} s</small>
+            {Object.keys(row.detail).length > 0 && (
+              <dl>
+                {Object.entries(row.detail).map(([key, value]) => (
+                  <div key={key}>
+                    <dt title={key}>{key.split("/").pop()}</dt>
+                    <dd>{Number(value.toPrecision(4))}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </section>
+        ))}
+      </div>;
   const params = useSyncExternalStore(
     subscribeFlightControllerParameters,
     () => getFlightControllerParameters(aircraftId),
@@ -40,6 +66,7 @@ export function FlightControllerTab({ aircraftId }: { aircraftId: AircraftId }) 
   if (params.length === 0) {
     return (
       <div className="flight-panel__content">
+        {banner}
         <p className="flight-panel__hint">
           The active aircraft does not expose tunable flight controller parameters.
         </p>
@@ -49,6 +76,7 @@ export function FlightControllerTab({ aircraftId }: { aircraftId: AircraftId }) 
 
   return (
     <div className="flight-panel__content">
+      {banner}
       <div className="flight-panel__fc-toolbar">
         <p className="flight-panel__hint">
           Live parameters read by the active flight controller. Changes take effect immediately.

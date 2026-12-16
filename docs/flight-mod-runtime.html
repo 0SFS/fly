@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight modules at runtime</title>
+<style>
+:root { color-scheme: light dark; --paper: #fff; --ink: #162b37; --muted: #496575; --accent: #075e88; --line: #c6d5de; --fill: #f1f6f8; }
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #101820; --ink: #e0ecf1; --muted: #a4bbc7; --accent: #83d5f3; --line: #3d5260; --fill: #182932; }
+}
+* { box-sizing: border-box; }
+body { margin: auto; max-width: 60rem; padding: clamp(1rem, 4vw, 3rem); font: 1rem/1.6 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+header { border-bottom: 2px solid var(--accent); padding-bottom: .5rem; }
+header small { color: var(--muted); font-weight: 600; letter-spacing: .045em; }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+h1 { font-size: clamp(1.85rem, 4.5vw, 2.7rem); margin: .4em 0; }
+h2 { margin: 1.65em 0 .6em; font-size: 1.44rem; }
+a { color: var(--accent); text-underline-offset: .18em; }
+a, td, th, code { overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: .4rem 1.35rem; padding: .5rem 0 1rem; }
+p, li { max-width: 88ch; }
+li + li { margin-top: .55em; }
+code, pre { font: .9em/1.5 ui-monospace, monospace; }
+pre, aside { background: var(--fill); border-left: .26rem solid var(--accent); padding: .85rem 1rem; margin: 1em 0; }
+pre { overflow: auto; }
+pre code { font-size: inherit; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; line-height: 1.45; }
+th, td { border: 1px solid var(--line); text-align: left; padding: .6rem .75rem; vertical-align: top; }
+th { background: var(--fill); }
+td:first-child { font-weight: 550; }
+@media (max-width: 38rem) {
+  table { table-layout: fixed; font-size: .89rem; }
+  th, td { padding: .45rem; }
+  th:first-child { width: 36%; }
+  ol, ul { padding-left: 1.3rem; }
+}
+@media print { pre { white-space: pre-wrap; } tr, aside { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header>
+<small>Fly · Current · <time datetime="2026-12-16">16 December 2026</time></small>
+<h1>Flight modules at runtime</h1>
+</header>
+<main>
+<p>Fly connects a module’s ordered inputs and outputs to the active JSBSim instance. This guide covers the boundaries that matter when a control, camera or diagnostic appears to disagree with the model.</p>
+<nav aria-label="Contents"><a href="#tick">Flight tick</a><a href="#view">View and controls</a><a href="#gear">Gear</a><a href="#health">Health</a><a href="#reset">Recovery</a><a href="#tests">Checks</a></nav>
+<p>Start with the <a href="https://github.com/0SFS/mods/blob/main/docs/wasm-interface.html">manifest and ABI reference</a> and <a href="https://github.com/0SFS/aircraft/blob/main/docs/control-profiles.html">aircraft control profiles</a>. The <a href="https://github.com/0SFS/fly/blob/main/src/flight/mods/wasmModRuntime.ts">flight runtime</a> performs registration, ownership checks, loading and stepping.</p>
+<h2 id="tick">One step per physics tick</h2>
+<ol>
+<li>Scope aircraft entries to their declared definition IDs. Other entries without an aircraft scope apply globally. Reject overlapping owners during registration. An active module must finish loading before the initial flight or a switch proceeds. Inactive aircraft can load separately. Verify a declared digest when Web Crypto is available.</li>
+<li>Resolve one physics rate for the model and flight loop. A supported <code>requiresPhysicsHz</code> overrides the preferred rate for that model while preserving the saved preference. The current runner registration passes 120 Hz to initialization. For integration, always use the actual <code>dtSeconds</code> delivered to each step. A guest requiring 120 Hz must declare it on the flight dynamics profile.</li>
+<li>Apply pilot controls. Bind the module to the current SDK. Apply dirty parameter values and update requested host properties. Read ordered inputs through property batches where available. Reject non-finite raw values before the guest runs. A parameter change rounds to the nearest step relative to its minimum and clamps to its range.</li>
+<li>Call the guest once. Check output count and finiteness, a binary gear request if declared and the unsigned diagnostic mask. Only after those checks write the module’s output properties, mirror gear state and update diagnostics. The native integrator runs after the module steps. A thrown error stops that tick.</li>
+</ol>
+<aside>Validation happens per module before writing. A failed property write can leave some values applied. Fly blocks further steps for that module until reset. There is no rollback of earlier writes.</aside>
+<h2 id="view">Camera bearing and host inputs</h2>
+<p>Only active readers of the camera properties request a view calculation. The <a href="https://github.com/0SFS/fly/blob/main/src/flight/hud/cameraAttitudeView.ts">camera projection</a> updates parent transforms and the active camera matrix first. It accounts for scene handedness and maps world coordinates (x,y,z) to north, east and down (−z,x,−y).</p>
+<pre>f = normalized camera forward in NED
+d = normalize(camera down − f dot(camera down, f))
+r = d × f
+heading = atan2(f east, f north)
+forward = (cos heading, sin heading)
+right   = (−sin heading, cos heading)</pre>
+<p>Use the displayed direction directly when its horizontal norm is at least 0.0001. At a vertical view in third-person Planet mode with compass orbit, use the current orbit yaw. Otherwise retain the last bearing. At vertical startup without either value, use atan2(−r north, r east) if the right vector has horizontal norm at least 0.5. Wrap angles with atan2(sin χ, cos χ). A previous valid bearing survives up to 0.2 simulation seconds of missing view data. A missing initial sample has no valid bearing.</p>
+<table><thead><tr><th>Read property</th><th>Host behavior</th></tr></thead><tbody>
+<tr><td><code>view/camera-heading-rad</code><br><code>view/camera-heading-valid</code></td><td>Radians clockwise from true north. Check the validity bit before interpreting zero as north. A guest decides how to handle an unavailable heading.</td></tr>
+<tr><td><code>environment/terrain-elevation-m</code><br><code>environment/terrain-valid</code></td><td>Finite terrain elevation in metres sets validity to 1. Missing or ignored terrain yields 0 and validity 0. A valid zero is sea level.</td></tr>
+<tr><td><code>fcs/throttle-cmd-norm</code></td><td>In climb-rate mode use clamp(0.5 + 0.5 × signed climb, 0, 1). Releasing a centered control commands zero climb.</td></tr>
+<tr><td><code>simulation/sim-time-sec</code></td><td>Finite simulation clock for session discontinuities and event timestamps. The step budget uses elapsed wall time.</td></tr>
+</tbody></table>
+<p>For compass orbit in chase view, unused left/right arrows request ±1.5 rad/s yaw and unused up/down arrows request ±1 rad/s pitch through camera glide. A flight binding for an arrow pair takes priority. Focused form controls, edited text and modifier shortcuts are excluded. Check the saved chase frame and axis pairs before diagnosing a module.</p>
+<h2 id="gear">Distinguish pilot intent from switch synchronization</h2>
+<p>The pilot switch drives <code>gear/gear-cmd-norm</code>. The host increments <code>gear/command-sequence</code> modulo 2³² on a pilot gear change. Compare successive sequence values for inequality, including across wrap. A module can publish its requested switch position to a separate declared output. The host mirrors that output into the input manager with sequence increment suppressed. This prevents automatic changes from being mistaken for manual overrides.</p>
+<p>For a gear display problem, compare the switch, the sequence, the requested position and actual position telemetry in that order. An aircraft may enforce its own motion limits or interlocks. A switch update alone cannot establish that a joint moved.</p>
+<h2 id="health">Read the Flight Controller tab and flight log</h2>
+<p>The tab is available with tunable parameters, declared diagnostics or active health rows. Errors appear first, then warnings and information. Transitions publish immediately. An unchanged active fault refreshes its duration and detail values at most every 0.2 simulation seconds. An empty display means no active faults were reported. The guest determines its own diagnostic coverage.</p>
+<ul>
+<li>Search the event source <code>wasm/&lt;modId&gt;</code>. For a declared bit, assertion logs at the selected severity with the aircraft, simulation time, bit, mask and signed details. Recovery logs at info level with duration and per-property peak absolute values. Bit 31 is valid. An undeclared set bit becomes an error.</li>
+<li>Pending transitions accumulate accepted simulation timesteps. Returning to the current state cancels the pending transition. The <a href="https://github.com/0SFS/fly/blob/main/src/flight/mods/modHealth.ts">monitor</a> limits repeated assertions and repeated clears independently over two simulation seconds per bit. It preserves current state during log suppression and reports the suppressed count on an eligible transition, a cooldown summary or reset.</li>
+<li>Host errors are independent of guest masks. A failed guest frame can produce a host error even when no new diagnostic word is available. Inspect the phase, offending path or index, guest status and elapsed time when supplied.</li>
+</ul>
+<h2 id="reset">Recovery and lifecycle</h2>
+<table><thead><tr><th>Observation</th><th>Action or expected recovery</th></tr></thead><tbody>
+<tr><td><code>LOADING</code>, <code>LOAD</code></td><td>Check the selected aircraft, response, digest and declared ABI. Correct the package and reload the module. A load failure prevents startup for the affected scope.</td></tr>
+<tr><td><code>BOUNDS</code>, <code>TRAP</code>, <code>STATUS</code>, <code>NONFINITE</code>, <code>FRAME</code></td><td>Inspect buffer ranges, status and values. A successful complete tick clears a transient error. A partially applied property write requires a reset first.</td></tr>
+<tr><td><code>BUDGET</code></td><td>A guest call exceeded 2 ms. Check elapsed time and strikes. A full second of compliant accepted simulation steps clears the warning.</td></tr>
+<tr><td><code>DISABLED</code></td><td>Three consecutive over-budget successful calls cause the runner to reject the third output. A reset recreates the disabled guest. Investigate the cause before relying on the module again.</td></tr>
+</tbody></table>
+<p>Release native property batches before disposing of the SDK. On an aircraft or SDK change, bind to the new instance, reset guest state and reapply live parameters. A clock reversal or gap greater than max(0.25 s, 3 × dt) also resets state. Unregistering removes the module’s monitor and parameter entries. Reset clears active rows without manufacturing recovery events for an ended session.</p>
+<h2 id="tests">Check a change</h2>
+<pre>npm test -- cameraHeading cameraAttitudeView flightParameters createJsbsimRuntime
+npm test -- wasmRunner wasmModRuntime modHealth FlightControllerTab
+npm run typecheck</pre>
+<p>Tests cover both scene handednesses, the ±π seam, vertical startup, stale views, model-specific timing, manifest rejection, frame failures, bit 31, log suppression, recovery and tab updates. For a local flight, use <strong>Mods → Add mod → This computer</strong>. Orbit during a steady command, change a parameter, toggle gear and reset. Check the active aircraft’s log before and after switching models.</p>
+</main>
+</body>
+</html>

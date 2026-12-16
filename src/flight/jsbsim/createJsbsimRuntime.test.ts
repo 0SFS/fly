@@ -10,7 +10,7 @@ import { createJsbsimRuntime } from "./createJsbsimRuntime";
 import { buildIdentity, JSBSimSdk } from "@felipegalind0/jsbsim";
 import { downloadJsbsimData } from "./hydrateJsbsimData";
 import { AIRCRAFT_IDS } from "@0sfs/aircraft/aircraftIds";
-import { getFdmProfile } from "./fdmProfiles";
+import * as profiles from "./fdmProfiles";
 import { readFlightState } from "@0sfs/ground-contact/ecefBridge";
 import { captureSimulation } from "@0sfs/ground-contact/safeFlightState";
 
@@ -21,7 +21,7 @@ const createMockSdk = () => {
     setPropertyValue: vi.fn(), getPropertyValue: vi.fn(), setDt: vi.fn((seconds: number) => { deltaT = seconds; }),
     getDeltaT: vi.fn(() => deltaT), writeDataFile: vi.fn(),
     getPropertyCatalog: vi.fn(() => AIRCRAFT_IDS.flatMap(id =>
-      (getFdmProfile(id).requiredReadOnlyModelProperties ?? []).map(path => `${path} (R)`))),
+      (profiles.getFdmProfile(id).requiredReadOnlyModelProperties ?? []).map(path => `${path} (R)`))),
     on: vi.fn(), off: vi.fn(), destroy: vi.fn(), delete: vi.fn(), setRunMode: vi.fn(),
   };
 };
@@ -32,6 +32,21 @@ beforeEach(() => {
 });
 
 describe("createJsbsimRuntime", () => {
+  it("honours an explicit model rate only for that flight", async () => {
+    const sdk = createMockSdk();
+    vi.mocked(JSBSimSdk.create).mockResolvedValue(sdk as never);
+    const profile = profiles.getFdmProfile("cessna-172");
+    const lookup = vi.spyOn(profiles, "getFdmProfile").mockReturnValueOnce({ ...profile, requiresPhysicsHz: 120 });
+    try {
+      for (const rate of [120, 60]) {
+        const runtime = await createJsbsimRuntime({ physicsHz: 60 });
+        expect(runtime.physicsHz).toBe(rate);
+        expect(sdk.setDt).toHaveBeenLastCalledWith(1 / rate);
+        runtime.dispose();
+      }
+    } finally { lookup.mockRestore(); }
+  });
+
   it("delegates native lifetime to SDK destroy exactly once", async () => {
     const sdk = createMockSdk();
     vi.mocked(JSBSimSdk.create).mockResolvedValue(sdk as never);
@@ -73,7 +88,7 @@ describe("createJsbsimRuntime", () => {
       vi.mocked(JSBSimSdk.create).mockResolvedValue(sdk as never);
       const runtime = await createJsbsimRuntime({ aircraftId });
       expect(downloadJsbsimData).toHaveBeenCalledWith(undefined, undefined, aircraftId);
-      expect(sdk.loadModel).toHaveBeenCalledWith(getFdmProfile(aircraftId).model);
+      expect(sdk.loadModel).toHaveBeenCalledWith(profiles.getFdmProfile(aircraftId).model);
       expect(runtime.identity.aircraftId).toBe(aircraftId);
       runtime.dispose();
     },

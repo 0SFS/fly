@@ -124,7 +124,7 @@ import {
   type AircraftLodId,
   type AircraftSelection,
 } from "@0sfs/aircraft/aircraftCatalog";
-import { getFlightControllerRoleValue, stepWasmMods } from "./mods/wasmModRuntime";
+import { getFlightControllerRoleValue, needsCameraHeading, releaseWasmModBatches, resetWasmMods, stepWasmMods, waitForWasmMods } from "./mods/wasmModRuntime";
 import { applyAircraftRig, readControlSurfaceState, readGearDownNorm, withGearDown, type ControlSurfaceState } from "@0sfs/aircraft/aircraftAnimation";
 import { createControlPositionReader } from "./controlPositions";
 import { createPropertySampler } from "./jsbsim/propertySampler";
@@ -292,7 +292,7 @@ import {
   type F35BPitchTelemetry,
 } from "@0sfs/controls/f35bPitchController";
 import { createFlightPilot, PILOT_PARAMETER_IDS, readFlightPilotSettings, type PilotTransition } from "./createFlightPilot";
-import { cameraAttitudeView } from "./hud/cameraAttitudeView";
+import { cameraAttitudeView, createViewHeading } from "./hud/cameraAttitudeView";
 import { createFlightPathOverlay } from "./hud/flightPathOverlay";
 import { createFlightCompass } from "./hud/flightCompass";
 import type { AttitudeView } from "./hud/attitudeIndicator";
@@ -614,6 +614,7 @@ export async function createFlightSimApp(
       }
       stage = "loading the new aircraft's flight physics";
       const profile = getFdmProfile(selection.aircraftId);
+      await waitForWasmMods(selection.aircraftId);
       prepared = await createJsbsimRuntime({
         dataBaseUrl: options.dataBaseUrl,
         aircraftId: selection.aircraftId,
@@ -900,6 +901,15 @@ async function createFlightSimSession(
   const controlCapabilities = resolveControlCapabilities(getAircraftDefinition(initialAircraftId), droneAircraft);
   const climbRateControls = aircraftControls?.vertical === "climb-rate";
   for (const axis of KEYBOARD_AXES) settings.setHostDefault(keyboardAxisParameterId(axis), aircraftControls?.keyboard?.[axis] ?? DEFAULT_KEYBOARD_AXES[axis], `the ${initialAircraftId} controls profile`);
+  const velocityControls = aircraftControls?.horizontal === "velocity";
+  const keyboardMode = "osfs.input.keyboard.mode";
+  settings.setHostDefault(keyboardMode, velocityControls ? "direct" : flightParameterSpec(keyboardMode).default,
+    `the ${initialAircraftId} controls profile`);
+  const keyboardResponse = () => {
+    const saved = readKeyboardStickSettings(parameters);
+    // A body-rate controller here would steer even after the pilot released W.
+    return velocityControls && saved.mode === "assist" ? { ...saved, mode: "direct" as const } : saved;
+  };
   const aircraftCamera = getAircraftDefinition(initialAircraftId).camera;
   settings.setHostDefault("osfs.camera.chaseFrame", aircraftCamera?.follow ?? "aircraft", `the ${initialAircraftId} camera profile`);
   for (const [id, value] of [
@@ -1117,7 +1127,7 @@ async function createFlightSimSession(
   let runtime: BabylonRuntime;
   let jsbsim: Awaited<ReturnType<typeof createJsbsimRuntime>>;
   try {
-    [runtime, jsbsim] = await Promise.all([runtimePromise, jsbsimPromise]);
+    [runtime, jsbsim] = await Promise.all([runtimePromise, jsbsimPromise, waitForWasmMods(initialAircraftId)]);
   } catch (error) {
     bootstrapFailed = true;
     startupAbort.abort();
@@ -1189,6 +1199,8 @@ async function createFlightSimSession(
       if (before !== undefined && before !== settingValue(id)) { wakeFromRest("setting"); return; }
     }
   }));
+  let gearSequence = 0, syncingGear = false;
+  const viewHeading = createViewHeading();
   const inputManager = createFlightInputManager({
     parameters,
     initialThrottle: jsbsim.sdk.getPropertyValue("fcs/throttle-cmd-norm"),
@@ -1201,9 +1213,13 @@ async function createFlightSimSession(
     // The HUD's gear button follows the G key. Repainting here rather than
     // waiting for the next frame is what keeps the two in step while the
     // simulation is paused and the render loop is idle.
-    onGearChange: (down) => { flightHud.setGearDown(down); runtime.requestRender(); },
+    onGearChange: down => {
+      if (!syncingGear) gearSequence = (gearSequence + 1) >>> 0;
+      flightHud.setGearDown(down);
+      runtime.requestRender();
+    },
     onLocalInput: () => { localInputRevision += 1; phoneSession?.noteLocalInput(); wakeFromRest("input"); },
-    keyboardStickSettings: readKeyboardStickSettings(parameters),
+    keyboardStickSettings: keyboardResponse(),
     getBodyRates: () => ({
       rollRateRad: jsbsim.sdk.getPropertyValue("velocities/p-rad_sec"),
       pitchRateRad: jsbsim.sdk.getPropertyValue("velocities/q-rad_sec"),
@@ -1249,7 +1265,7 @@ async function createFlightSimSession(
   };
   const detachInput = inputManager.attach(window);
   for (const id of KEYBOARD_STICK_PARAMETER_IDS) {
-    stopWatching.push(parameters.watch(id, () => inputManager.setKeyboardStickSettings(readKeyboardStickSettings(parameters))));
+    stopWatching.push(parameters.watch(id, () => inputManager.setKeyboardStickSettings(keyboardResponse())));
   }
   const arcadeGroundLaunches = (): boolean => parameters.get("osfs.ground.arcadeLaunches");
   let pitchAutoTrim = createAutoTrimState(parameters.get("osfs.assist.autoTrim"));
@@ -2439,7 +2455,7 @@ async function createFlightSimSession(
   stopWatching.push(parameters.watch("osfs.remote.hostFlightUi", hostFlightUi.noteSettingChanged));
   const cameraFollow = createCameraFollow();
   let chaseFrameApplied: PhoneCameraTuning["chaseFrame"] = "aircraft";
-  let orbitStateYaw = orbitRestoreYaw();
+  let orbitStateYaw = aircraftCamera?.orbitControls === "compass" ? 0 : orbitRestoreYaw();
   let orbitStatePitch = orbitRestorePitch();
   type OrbitInputSource = "gamepad" | "manual" | "phone" | "glide";
   const orbitInputSources = new Set<OrbitInputSource>();
@@ -2508,7 +2524,37 @@ async function createFlightSimSession(
     aircraft.setChaseFrame(cameraFollow.update(frame, state, dt, parameters.get("osfs.camera.yawSpringTime")));
     if (aircraft.getViewMode() === "third" && cameraFollow.isActive()) runtime.requestRender();
   };
+  const compassKeys = new Set<string>();
+  if (aircraftCamera?.orbitControls === "compass") {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.type === "keyup") { compassKeys.delete(e.code); return; }
+      if (!e.code.startsWith("Arrow") || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey ||
+          aircraft?.getViewMode() !== "third" ||
+          (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,button,textarea,select")))) return;
+      const pair = e.code === "ArrowDown" || e.code === "ArrowUp" ? "up-down" : "left-right";
+      if (KEYBOARD_AXES.some(axis => parameters.get(keyboardAxisParameterId(axis)) === pair)) return;
+      compassKeys.add(e.code);
+      runtime.requestRender();
+      e.preventDefault();
+    };
+    const release = () => compassKeys.clear();
+    window.addEventListener("keydown",onKey);
+    window.addEventListener("keyup",onKey);
+    window.addEventListener("blur",release);
+    stopWatching.push(() => {
+      window.removeEventListener("keydown",onKey);
+      window.removeEventListener("keyup",onKey);
+      window.removeEventListener("blur",release);
+    });
+  }
   const recenterOrbit = (deltaSeconds: number): void => {
+    if (aircraftCamera?.orbitControls === "compass") {
+      if (aircraft?.getViewMode() !== "third") { compassKeys.clear(); return; }
+      const yaw = Number(compassKeys.has("ArrowRight"))-Number(compassKeys.has("ArrowLeft"));
+      const pitch = Number(compassKeys.has("ArrowUp"))-Number(compassKeys.has("ArrowDown"));
+      if (yaw || pitch) localGlide.orbit(1.5*yaw*deltaSeconds,pitch*deltaSeconds);
+      return;
+    }
     if (!aircraft || aircraft.getViewMode() !== "third") return;
     if (deltaSeconds <= 0) return;
     if (orbitInvert().recenterMode !== "recenter") return;
@@ -2528,7 +2574,8 @@ async function createFlightSimSession(
     getSensitivity: () => inputSensitivity,
     getOrbitInvert: orbitInvert,
     orbit: (yaw, pitch) => {
-      applyOrbitDelta(yaw, pitch);
+      if (aircraftCamera?.orbitControls === "compass") localGlide.orbit(yaw, pitch);
+      else applyOrbitDelta(yaw, pitch);
     },
     onOrbitActive: (active) => setOrbitInputActive("manual", active),
     zoom: factor => localGlide.zoom(factor),
@@ -2772,7 +2819,7 @@ async function createFlightSimSession(
       });
     }
     const limits = orbitPitchLimits();
-    orbitStateYaw = orbitRestoreYaw();
+    orbitStateYaw = aircraftCamera?.orbitControls === "compass" ? 0 : orbitRestoreYaw();
     orbitStatePitch = engineTest ? orbitRestorePitch() : Math.asin(
       clamp(aircraft.thirdPersonCamera.position.y / aircraft.thirdPersonCamera.position.length(), limits.min, limits.max),
     );
@@ -3329,6 +3376,8 @@ async function createFlightSimSession(
     const placed = engineTest
       ? resetFlightLocation(jsbsim.sdk, location, terrainHeightMeters, aircraftId, { holdDown: true })
       : resetFlightLocation(jsbsim.sdk, location, terrainHeightMeters, aircraftId, { preserveRequestedAltitude: true });
+    // RunIC may keep the same SDK and the same clock value, even after a fault.
+    resetWasmMods(jsbsim.sdk);
     refreshStores();
     return placed;
   };
@@ -5066,6 +5115,18 @@ async function createFlightSimSession(
         try { jsbsim.sdk.setPropertyValue("fcs/throttle-cmd-norm", throttleFromClimb); } catch { /* optional */ }
       }
       stepWasmMods({
+        ...(needsCameraHeading(aircraftId) ? viewHeading(
+          cameraAttitudeView(runtime.scene.activeCamera),
+          physicsDt,
+          aircraftCamera?.orbitControls === "compass" && phoneCameraTuning.chaseFrame === "planet"
+            && aircraft?.getViewMode() === "third" ? orbitStateYaw : undefined,
+        ) : {}),
+        gearCommandSequence: gearSequence,
+        syncGear(down) {
+          if ((inputManager.getGearDownNorm() > .5) === down) return;
+          syncingGear = true;
+          try { inputManager.setGearDown(down); } finally { syncingGear = false; }
+        },
         dtSeconds: physicsDt,
         sdk: jsbsim.sdk,
         aircraftId,
@@ -5484,6 +5545,7 @@ async function createFlightSimSession(
       aircraftModel?.dispose();
       aircraft?.dispose();
       floatingOrigin?.dispose();
+      releaseWasmModBatches(jsbsim.sdk);
       jsbsim.dispose();
       if (!preserveWorld) runtime.destroy();
       if (terrainPerformanceCapture && debugWindow.fossTerrainPerformance === terrainPerformanceCapture) delete debugWindow.fossTerrainPerformance;

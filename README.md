@@ -6,6 +6,10 @@ Aircraft, engines, and features live in the sibling repositories (`aircraft`, `C
 
 Fresh flights start without external fuel tanks. Install them in the Fuel tab when needed; resuming a saved flight restores its selected attachments.
 
+## Current
+
+[Flight modules at runtime](docs/flight-mod-runtime.html) covers the active view, command ownership, flight controller health, event logs and reset behavior. See the [documentation index](docs/README.md) for related guides.
+
 ## Run it locally
 
 From this directory, with the FOSS Earth and gamepad-tools checkouts beside the 0SFS organization as `package.json` describes ([Development](docs/development.md) has the layout):

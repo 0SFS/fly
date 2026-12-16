@@ -1581,6 +1581,34 @@ html[data-world-edges="flush"] .flight-toolbar-instruments :where(.flight-hud__t
 }
 
 /* Generic Flight Controller parameter tab */
+.flight-panel__health {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.flight-panel__fault {
+  padding: 8px 10px;
+  border-left: 3px solid currentColor;
+  border-radius: 4px;
+  color: #bfd3d8;
+  background: rgb(164 184 192 / 8%);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.flight-panel__fault.is-warn { color: #ffd285; background: rgb(240 169 53 / 9%); }
+.flight-panel__fault.is-error { color: #ffaaaa; background: rgb(246 91 91 / 10%); }
+.flight-panel__fault small { color: #b5c2c8; font-size: 11px; }
+.flight-panel__fault dl {
+  display: grid;
+  gap: 2px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  margin: 6px 0 0;
+  color: #cdd9de;
+  font-size: 11px;
+}
+.flight-panel__fault dl div { display: flex; justify-content: space-between; gap: 6px; }
+.flight-panel__fault dd { margin: 0; font-variant-numeric: tabular-nums; }
 .flight-panel__fc-toolbar {
   display: flex;
   flex-direction: column;

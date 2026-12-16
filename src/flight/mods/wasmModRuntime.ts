@@ -1,3 +1,6 @@
+import { validateWasmDiagnostics } from "@0sfs/mods/schema";
+import { flightLog } from "@0sfs/logging/flightLog";
+import { ModMonitor } from "./modHealth.ts";
 import { createWasmModRunner, type WasmModRunner } from "@0sfs/mods/wasmRunner";
 import type { LoadedModRecord, ModWasmParameter } from "@0sfs/mods";
 import type { JSBSimSdk, PropertyBatch } from "@felipegalind0/jsbsim";
@@ -8,7 +11,13 @@ export interface FlightControllerParameterEntry extends ModWasmParameter {
 }
 
 interface RegisteredWasmMod {
+  monitor: ModMonitor;
+  gearIndex: number;
+  lastAircraft?: string;
+  writeFailed: boolean;
+
   readonly modId: string;
+  readonly usesCamera: boolean;
   /** When non-null, steps only while one of these aircraft IDs is active. */
   readonly aircraftIds: ReadonlySet<string> | null;
   readonly wasmUrl: string;
@@ -31,6 +40,10 @@ interface RegisteredWasmMod {
 }
 
 export interface WasmModStepContext {
+  readonly cameraHeadingRad?: number;
+  readonly cameraHeadingValid?: boolean;
+  readonly gearCommandSequence?: number;
+  readonly syncGear?: (down: boolean) => void;
   readonly dtSeconds: number;
   readonly sdk: JSBSimSdk;
   readonly aircraftId: string;
@@ -50,26 +63,14 @@ function notifyParameterChange(): void {
 
 function clampParameterValue(spec: ModWasmParameter, value: number): number {
   if (!Number.isFinite(value)) return spec.default;
-  return Math.min(spec.max, Math.max(spec.min, value));
-}
-
-function sanitizeParameters(raw: readonly ModWasmParameter[] | undefined): ModWasmParameter[] {
-  if (!Array.isArray(raw)) return [];
-  const valid: ModWasmParameter[] = [];
-  for (const item of raw) {
-    if (!item || typeof item.property !== "string" || !item.property || typeof item.label !== "string" || !item.label) continue;
-    if (!Number.isFinite(item.min) || !Number.isFinite(item.max) || item.max <= item.min) continue;
-    if (!Number.isFinite(item.step) || item.step <= 0 || !Number.isFinite(item.default)) continue;
-    valid.push({ ...item, default: clampParameterValue(item, item.default) });
-  }
-  return valid;
+  return Math.min(spec.max, Math.max(spec.min, spec.min + Math.round((value - spec.min) / spec.step) * spec.step));
 }
 
 function applyEntryParametersToSdk(entry: RegisteredWasmMod, sdk: JSBSimSdk): void {
   if (entry.parameters.length === 0) return;
   for (const param of entry.parameters) {
     const val = entry.parameterValues.get(param.property) ?? param.default;
-    try { sdk.setPropertyValue(param.property, val); } catch { /* optional */ }
+    sdk.setPropertyValue(param.property, val);
   }
   entry.parametersDirty = false;
 }
@@ -87,12 +88,27 @@ async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
 }
 
-function bindSdkBatches(entry: RegisteredWasmMod, sdk: JSBSimSdk): void {
-  if (entry.boundSdk === sdk) return;
-  entry.boundSdk = sdk;
+function unbind(entry: RegisteredWasmMod): void {
+  entry.readBatch?.dispose?.();
+  entry.writeBatch?.dispose?.();
+  entry.boundSdk = null;
   entry.readBatch = null;
   entry.writeBatch = null;
   entry.lastSimTime = null;
+}
+
+/** Property batches contain native handles and must be released before the SDK. */
+export function releaseWasmModBatches(sdk: JSBSimSdk): void {
+  for (const entry of registered.values()) if (entry.boundSdk === sdk) {
+    unbind(entry);
+    entry.monitor.reset();
+  }
+}
+
+function bindSdkBatches(entry: RegisteredWasmMod, sdk: JSBSimSdk): void {
+  if (entry.boundSdk === sdk) return;
+  unbind(entry);
+  entry.boundSdk = sdk;
   entry.parametersDirty = true;
   if (typeof sdk.createPropertyBatch === "function") {
     try {
@@ -107,6 +123,8 @@ function bindSdkBatches(entry: RegisteredWasmMod, sdk: JSBSimSdk): void {
     }
   }
   entry.runner?.reset();
+  entry.writeFailed = false;
+  entry.monitor.reset();
 }
 
 async function loadRunner(entry: RegisteredWasmMod): Promise<void> {
@@ -125,12 +143,22 @@ async function loadRunner(entry: RegisteredWasmMod): Promise<void> {
       sampleRateHz: 120,
       numInputs: entry.readProperties.length,
       numOutputs: entry.writeProperties.length,
-      onDiagnostic: message => console.warn(`[0sfs/wasm-mod:${entry.modId}] ${message}`),
+      onRunnerEvent(event) {
+        if (entry.disposed) return;
+        const { kind, elapsedMs, strikes, index, status } = event;
+        const reason = kind === "budget" ? "WASM frame over budget" :
+          kind === "nonfinite" ? "Non-finite output " + entry.writeProperties[index!] : "WASM " + kind;
+        entry.monitor.status(kind.toUpperCase(),reason,kind==="budget"?"warn":"error",
+          entry.lastSimTime ?? 0,{elapsedMs,strikes,budgetMs:2,index:index ?? -1,status:status ?? 0},
+          {aircraftId:entry.lastAircraft,phase:"step",path:index === undefined ? undefined : entry.writeProperties[index]});
+      },
     });
+    if (entry.disposed) return;
+    entry.monitor.reset();
     entry.error = null;
   } catch (error: unknown) {
     entry.error = error instanceof Error ? error.message : String(error);
-    console.error(`[0sfs/wasm-mod:${entry.modId}] Failed to load WASM module:`, entry.error);
+    if (!entry.disposed) entry.monitor.status("LOAD",entry.error,"error",0);
   }
 }
 
@@ -143,10 +171,31 @@ export function registerWasmMod(record: LoadedModRecord): void {
   const aircraftIds = record.manifest.kind === "aircraft" && definitions?.length
     ? new Set(definitions.map(def => def.id).filter((id): id is string => typeof id === "string" && id.length > 0))
     : null;
-  const parameters = sanitizeParameters(wasm.parameters);
+  try {
+    validateWasmDiagnostics(wasm);
+    for (const other of registered.values()) {
+      if (aircraftIds && other.aircraftIds && ![...aircraftIds].some(id => other.aircraftIds!.has(id))) continue;
+      const owned = [...wasm.writeProperties, ...(wasm.parameters ?? []).map(param => param.property)];
+      if ((wasm.gearRequestProperty && other.gearIndex >= 0) ||
+          owned.some(path => other.writeProperties.includes(path) || other.parameterValues.has(path))) {
+        throw new Error("Conflicting WASM output ownership with "+other.modId);
+      }
+    }
+  } catch (error) {
+    flightLog.error("wasm/"+record.manifest.id,String(error));
+    throw error;
+  }
+  const parameters = (wasm.parameters ?? []).map(spec => ({
+    ...spec,
+    default: clampParameterValue(spec, spec.default),
+  }));
   const parameterValues = new Map<string, number>(parameters.map(p => [p.property, p.default]));
   const entry: RegisteredWasmMod = {
     modId: record.manifest.id,
+    monitor: new ModMonitor(record.manifest.id,aircraftIds,wasm.diagnostics,wasm.writeProperties),
+    usesCamera: wasm.readProperties.some(path => path === "view/camera-heading-rad" || path === "view/camera-heading-valid"),
+    writeFailed: false,
+    gearIndex: wasm.gearRequestProperty ? wasm.writeProperties.indexOf(wasm.gearRequestProperty) : -1,
     aircraftIds,
     wasmUrl: resolveAssetUrl(record.baseUrl, wasm.path),
     sha256: wasm.sha256,
@@ -176,6 +225,8 @@ export function unregisterWasmMod(modId: string): void {
   const entry = registered.get(modId);
   if (!entry) return;
   entry.disposed = true;
+  unbind(entry);
+  entry.monitor.dispose();
   registered.delete(modId);
   if (entry.parameters.length > 0) notifyParameterChange();
 }
@@ -217,8 +268,12 @@ export function setFlightControllerParameter(aircraftId: string, property: strin
     entry.parameterValues.set(property, clamped);
     entry.parametersDirty = true;
     if (entry.boundSdk) {
-      try { entry.boundSdk.setPropertyValue(property, clamped); } catch { /* optional */ }
-      entry.parametersDirty = false;
+      try {
+        entry.boundSdk.setPropertyValue(property, clamped);
+        entry.parametersDirty = false;
+      } catch (error) {
+        entry.monitor.status("FRAME", `Parameter ${property} failed. ${String(error)}`, "error", entry.lastSimTime ?? 0);
+      }
     }
     changed = true;
   }
@@ -256,10 +311,14 @@ export function getFlightControllerRoleValue(
 }
 
 /** Resets every loaded WASM mod's internal state (e.g. on relocation or reset). */
-export function resetWasmMods(): void {
+export function resetWasmMods(sdk?: JSBSimSdk): void {
   for (const entry of registered.values()) {
+    if (sdk && entry.boundSdk !== sdk) continue;
     entry.lastSimTime = null;
     entry.runner?.reset();
+    entry.writeFailed = false;
+    entry.parametersDirty = true;
+    if (entry.runner) entry.monitor.reset();
   }
 }
 
@@ -271,75 +330,95 @@ export function hasActiveWasmMod(aircraftId: string): boolean {
   return false;
 }
 
-/** Awaits pending WASM loads for tests or aircraft switches. */
-export async function waitForWasmMods(): Promise<void> {
-  const pending = [...registered.values()].map(entry => entry.loading).filter((p): p is Promise<void> => p !== null);
-  await Promise.all(pending);
+/** Await active modules before the first native step. Other aircraft can finish loading later. */
+export async function waitForWasmMods(aircraftId?: string): Promise<void> {
+  const active = [...registered.values()].filter(entry =>
+    !aircraftId || !entry.aircraftIds || entry.aircraftIds.has(aircraftId));
+  await Promise.all(active.map(entry => entry.loading));
+  const failed = active.find(entry => !entry.disposed && entry.error);
+  if (failed) throw new Error(failed.error!);
+}
+
+export function needsCameraHeading(aircraftId: string): boolean {
+  for (const m of registered.values()) if (m.usesCamera && (!m.aircraftIds || m.aircraftIds.has(aircraftId))) return true;
+  return false;
 }
 
 /** Steps every active WASM mod once before JSBSim integrates the current tick. */
 export function stepWasmMods(context: WasmModStepContext): void {
   if (registered.size === 0) return;
   const { dtSeconds, sdk, aircraftId, terrainMeters } = context;
-  let wroteTerrain = false;
   for (const entry of registered.values()) {
     if (entry.aircraftIds && !entry.aircraftIds.has(aircraftId)) continue;
-    if (!entry.runner || entry.runner.disabled) continue;
-    bindSdkBatches(entry, sdk);
-    if (entry.parametersDirty) applyEntryParametersToSdk(entry, sdk);
-    if (!wroteTerrain && terrainMeters !== null && Number.isFinite(terrainMeters)) {
-      try { sdk.setPropertyValue("environment/terrain-elevation-m", terrainMeters); } catch { /* optional */ }
-      wroteTerrain = true;
-    }
-    let simTime = NaN;
-    try { simTime = sdk.getPropertyValue("simulation/sim-time-sec"); } catch { simTime = NaN; }
-    if (Number.isFinite(simTime)) {
-      if (entry.lastSimTime !== null && (simTime < entry.lastSimTime || simTime - entry.lastSimTime > Math.max(0.25, 3 * dtSeconds))) {
+    if (entry.error) throw new Error(entry.error);
+    if (!entry.runner) throw new Error("WASM module still loading. " + entry.modId);
+    let phase = "bind";
+    try {
+      if (entry.lastAircraft !== aircraftId) {
+        entry.lastAircraft = aircraftId;
+        unbind(entry);
+      }
+      bindSdkBatches(entry, sdk);
+      const time = sdk.getPropertyValue("simulation/sim-time-sec");
+      if (!Number.isFinite(time) || !(dtSeconds > 0) || !Number.isFinite(dtSeconds)) {
+        throw new Error("Invalid simulation time or timestep");
+      }
+      const now = time;
+      if (entry.lastSimTime !== null && (now < entry.lastSimTime ||
+          now-entry.lastSimTime > Math.max(.25,3*dtSeconds))) {
         entry.runner.reset();
+        entry.monitor.reset();
+        entry.writeFailed = false;
         entry.parametersDirty = true;
-        applyEntryParametersToSdk(entry, sdk);
       }
-      entry.lastSimTime = simTime;
-    }
-    if (entry.readBatch) {
-      try {
-        entry.readBatch.read(entry.readValues);
-      } catch {
-        entry.boundSdk = null;
-        bindSdkBatches(entry, sdk);
-        if (entry.readBatch) entry.readBatch.read(entry.readValues);
-      }
-    } else {
-      for (let i = 0; i < entry.readProperties.length; i += 1) {
-        try {
-          const val = sdk.getPropertyValue(entry.readProperties[i]!);
-          entry.readValues[i] = Number.isFinite(val) ? val : 0;
-        } catch {
-          entry.readValues[i] = 0;
+      if (entry.writeFailed) throw new Error("Reset required after a failed property write");
+      entry.lastSimTime = now;
+      phase = "read";
+      if (entry.parametersDirty) applyEntryParametersToSdk(entry,sdk);
+      const injected: Record<string,number> = {
+        "view/camera-heading-rad": context.cameraHeadingRad ?? 0,
+        "view/camera-heading-valid": Number(context.cameraHeadingValid && Number.isFinite(context.cameraHeadingRad) || false),
+        "gear/command-sequence": context.gearCommandSequence ?? 0,
+        "environment/terrain-valid": Number(Number.isFinite(terrainMeters)),
+        "environment/terrain-elevation-m": Number.isFinite(terrainMeters) ? terrainMeters! : 0,
+      };
+      for (const key of Object.keys(injected)) {
+        if (!Number.isFinite(injected[key])) throw new Error("Invalid host input " + key);
+        if (entry.readProperties.includes(key) || key === "environment/terrain-elevation-m") {
+          sdk.setPropertyValue(key,injected[key]!);
         }
       }
-    }
-    for (let i = 0; i < entry.readValues.length; i += 1) {
-      if (!Number.isFinite(entry.readValues[i])) entry.readValues[i] = 0;
-    }
-    const outputs = entry.runner.step(dtSeconds, entry.readValues);
-    const count = Math.min(outputs.length, entry.writeValues.length);
-    for (let i = 0; i < count; i += 1) {
-      const val = outputs[i] ?? 0;
-      entry.writeValues[i] = Number.isFinite(val) ? val : 0;
-    }
-    if (entry.writeBatch) {
-      try {
-        entry.writeBatch.write(entry.writeValues);
-      } catch {
-        for (let i = 0; i < count; i += 1) {
-          try { sdk.setPropertyValue(entry.writeProperties[i]!, entry.writeValues[i]!); } catch { /* ignore */ }
+      const { readValues,readProperties,writeProperties } = entry;
+      if (entry.readBatch) entry.readBatch.read(readValues);
+      for (let i=0; i<readValues.length; i++) {
+        const key=readProperties[i]!;
+        const raw = entry.readBatch ? readValues[i]! : sdk.getPropertyValue(key);
+        if (!Number.isFinite(raw)) {
+          const message = `Invalid input ${key} at slot ${i}. Received ${raw}`;
+          entry.monitor.status("FRAME",message,"error",now,{index:i},{aircraftId,phase,path:key});
+          throw new Error(message);
         }
+        readValues[i] = entry.parameterValues.get(key) ?? (Object.hasOwn(injected,key) ? injected[key]! : raw);
       }
-    } else {
-      for (let i = 0; i < count; i += 1) {
-        try { sdk.setPropertyValue(entry.writeProperties[i]!, entry.writeValues[i]!); } catch { /* ignore */ }
+      phase = "step";
+      const outputs=entry.runner.step(dtSeconds,readValues);
+      if (entry.runner.disabled || outputs.length !== writeProperties.length) throw new Error("Invalid WASM frame");
+      const gear = outputs[entry.gearIndex];
+      if (entry.gearIndex >= 0 && gear !== 0 && gear !== 1) throw new Error("Invalid gear request");
+      const mask = entry.monitor.validateMask(outputs);
+      phase = "write";
+      entry.writeValues.set(outputs);
+      entry.writeFailed = true;
+      if (entry.writeBatch) entry.writeBatch.write(entry.writeValues);
+      else outputs.forEach((value,i) => sdk.setPropertyValue(writeProperties[i]!,value));
+      if (entry.gearIndex >= 0) context.syncGear?.(gear === 1);
+      entry.writeFailed = false;
+      entry.monitor.tick(outputs,now,dtSeconds,aircraftId,mask);
+    } catch (error) {
+      if (!entry.monitor.rows.some(r => r.severity === "error" && ["DISABLED","TRAP","BOUNDS","STATUS","NONFINITE","FRAME"].includes(r.code))) {
+        entry.monitor.status("FRAME",String(error),"error",entry.lastSimTime ?? 0,{},{aircraftId,phase});
       }
+      throw error;
     }
   }
 }

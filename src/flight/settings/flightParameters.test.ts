@@ -15,9 +15,27 @@ import { readControlSharing } from "@0sfs/rc/controlSharing";
 afterEach(() => { vi.unstubAllGlobals(); resetAppSettings(); });
 
 /** Sections 0sfs adds parameters to that FOSS Earth owns and titles. */
-const FOSS_EARTH_SECTIONS = new Set(["map/detail", "controls/orbit"]);
+const FOSS_EARTH_SECTIONS = new Set(["basemap/detail", "controls/orbit"]);
 
 describe("flight parameter catalogue", () => {
+  it("applies a velocity profile without overwriting the pilot’s orbit or response choices", () => {
+    const settings = createSettingsRegistry({ storage: null });
+    settings.register(OSFS_PARAMETERS);
+    for (const [key, value, choice] of [
+      ["osfs.camera.chaseFrame", "planet", "momentum"],
+      ["osfs.input.keyboard.mode", "direct", "rate"],
+    ] as const) {
+      const initial = settings.get(key);
+      settings.setHostDefault(key, value, "velocity profile");
+      expect(settings.get(key)).toBe(value);
+      expect(settings.set(key, choice).ok).toBe(true);
+      settings.setHostDefault(key, initial, "standard profile");
+      expect(settings.get(key)).toBe(choice);
+      settings.reset(key);
+      expect(settings.get(key)).toBe(initial);
+    }
+  });
+
   it("keeps explicit camera choices over a quadcopter's Yaw default, including after reload", () => {
     const saved = new Map<string, string>();
     const storage = {

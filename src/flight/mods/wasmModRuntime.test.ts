@@ -1,10 +1,13 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
+import { flightLog } from "@0sfs/logging/flightLog";
+import { getModHealth } from "./modHealth";
 import { createWasmModRunner } from "@0sfs/mods/wasmRunner";
 import {
   getFlightControllerParameters,
   getFlightControllerRoleValue,
   registerWasmMod,
   resetFlightControllerParameters,
+  resetWasmMods,
   setFlightControllerParameter,
   stepWasmMods,
   unregisterWasmMod,
@@ -229,5 +232,150 @@ describe("wasmModRuntime", () => {
     resetFlightControllerParameters("sample-craft");
     expect(getFlightControllerRoleValue("sample-craft", "max-climb-mps")).toBe(5.5);
     expect(sdk.props.get("in/a")).toBe(5.5);
+  });
+});
+
+describe("flight module frame integrity",()=>{
+  afterEach(()=>{unregisterWasmMod("signals");vi.unstubAllGlobals();vi.restoreAllMocks();});
+  it("gates only the selected model when a module fails to load", async () => {
+    const log = vi.spyOn(flightLog, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    registerWasmMod({ baseUrl: "https://example.test/", manifest: { id: "signals", kind: "aircraft",
+      aircraft: { definitions: [{ id: "sample" }] },
+      wasm: { path: "test.wasm", readProperties: ["request"], writeProperties: ["out"] },
+    } } as unknown as LoadedModRecord);
+    await expect(waitForWasmMods("other")).resolves.toBeUndefined();
+    await expect(waitForWasmMods("sample")).rejects.toThrow(/503/);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(getModHealth("sample")[0]?.code).toBe("LOAD");
+    expect(getModHealth("other")).toHaveLength(0);
+  });
+
+  it("sends live module faults and host numeric failures to the structured log", async () => {
+    const log = vi.spyOn(flightLog, "error").mockImplementation(() => {});
+    const clear = vi.spyOn(flightLog, "info").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(MINIMAL_ABI_V1_WASM)));
+    registerWasmMod({ baseUrl: "https://example.test/", manifest: { id: "signals", kind: "aircraft",
+      wasm: { path: "test.wasm", readProperties: ["request", "sample"], writeProperties: ["mask", "reading"],
+        diagnostics: { maskProperty: "mask", faults: [{ bit: 1, code: "READING", severity: "error",
+          message: "Reading invalid", details: ["reading"], assertMs: 0, clearMs: 0 }] } },
+    } } as unknown as LoadedModRecord);
+    await waitForWasmMods("a");
+    const sdk = makeFakeSdk({ request: 1, sample: 2 });
+    const dtSeconds = 1 / 120;
+    let frame = 0;
+    const step = () => {
+      sdk.setPropertyValue("simulation/sim-time-sec", frame++ * dtSeconds);
+      stepWasmMods({ aircraftId: "a", dtSeconds, sdk, terrainMeters: 10 });
+    };
+    for (let i = 0; i < 120; i++) step();
+    expect(log).toHaveBeenCalledExactlyOnceWith("wasm/signals", "Reading invalid",
+      expect.objectContaining({ bit: 1, mask: 2, detail: { reading: 2 + dtSeconds } }));
+    sdk.setPropertyValue("request", 0);
+    step();
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(getModHealth("a")).toHaveLength(0);
+    sdk.setPropertyValue("request", Number.MAX_VALUE);
+    expect(step).toThrow(/Non-finite/);
+    expect(log).toHaveBeenLastCalledWith("wasm/signals", "Non-finite output mask", expect.objectContaining({ index: 0 }));
+    expect(sdk.props.get("mask")).toBe(0);
+    expect(getModHealth("a")[0]?.code).toBe("NONFINITE");
+    sdk.setPropertyValue("request", 0);
+    step();
+    expect(getModHealth("a")).toHaveLength(0);
+    expect(clear).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true,false])("injects view after batch reads (%s), propagates gear and rejects invalid input",async batch=>{
+    vi.stubGlobal("fetch",vi.fn(async()=>new Response(MINIMAL_ABI_V1_WASM)));
+    registerWasmMod({baseUrl:"https://example.test/",manifest:{id:"signals",kind:"aircraft",
+      wasm:{path:"test.wasm",readProperties:["view/camera-heading-rad","command"],
+        writeProperties:["out","requested"],gearRequestProperty:"requested"}}} as unknown as LoadedModRecord);
+    await waitForWasmMods();
+    const sdk=makeFakeSdk({"command":.75});
+    if(batch) Object.assign(sdk,{createPropertyBatch:(keys:string[])=>({
+      read(a:Float64Array){a[0]=42;a[1]=sdk.props.get("command")!;},
+      write(a:Float64Array){keys.forEach((key,i)=>sdk.props.set(key,a[i]!));}
+    })});
+    const syncGear=vi.fn();
+    const step=()=>stepWasmMods({aircraftId:"a",dtSeconds:.25,sdk,terrainMeters:null,
+      cameraHeadingRad:-1.25,cameraHeadingValid:true,syncGear});
+    step();
+    expect(sdk.props.get("out")).toBe(-2.5);
+    expect(syncGear).toHaveBeenCalledWith(true);
+    sdk.props.set("command",NaN);
+    expect(step).toThrow(/command/);
+    expect(syncGear).toHaveBeenCalledTimes(1);
+  });
+  it("requires a reset after an interrupted property commit", async () => {
+    vi.spyOn(flightLog,"error").mockImplementation(()=>{});
+    vi.stubGlobal("fetch",vi.fn(async()=>new Response(MINIMAL_ABI_V1_WASM)));
+    registerWasmMod({baseUrl:"https://example.test/",manifest:{id:"signals",kind:"aircraft",
+      wasm:{path:"test.wasm",readProperties:["a","b"],writeProperties:["x","y"]}}} as unknown as LoadedModRecord);
+    await waitForWasmMods();
+    const sdk=makeFakeSdk({a:1,b:2});
+    const original=sdk.setPropertyValue;
+    sdk.setPropertyValue=(name,value)=>{
+      if(name==="y") throw new Error("Write refused");
+      return original(name,value);
+    };
+    const step=()=>stepWasmMods({aircraftId:"a",dtSeconds:.1,sdk,terrainMeters:0});
+    expect(step).toThrow("Write refused");
+    sdk.setPropertyValue=original;
+    expect(step).toThrow(/Reset required/);
+    resetWasmMods();
+    step();
+    expect(sdk.props.get("y")).toBe(2.1);
+  });
+  it("logs consecutive budget faults once, blocks the third write and recovers on reset", async () => {
+    const warn = vi.spyOn(flightLog, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(flightLog, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(MINIMAL_ABI_V1_WASM)));
+    registerWasmMod({
+      baseUrl: "https://example.test/",
+      manifest: {
+        id: "signals", kind: "aircraft",
+        wasm: { path: "test.wasm", readProperties: ["a", "b"], writeProperties: ["x", "y"] },
+      },
+    } as unknown as LoadedModRecord);
+    await waitForWasmMods("a");
+    const sdk = makeFakeSdk({ a: 1, b: 2 });
+    const step = () => stepWasmMods({ aircraftId: "a", dtSeconds: .01, sdk, terrainMeters: 0 });
+    let at = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => at += 3);
+    step();
+    step();
+    sdk.props.set("a", 10);
+    expect(step).toThrow(/disabled/);
+    clock.mockRestore();
+    expect(sdk.props.get("x")).toBe(2);
+    expect(warn).toHaveBeenCalledExactlyOnceWith("wasm/signals", "WASM frame over budget",
+      expect.objectContaining({ code: "BUDGET", elapsedMs: 3, strikes: 1 }));
+    expect(error).toHaveBeenCalledExactlyOnceWith("wasm/signals", "WASM disabled",
+      expect.objectContaining({ code: "DISABLED", elapsedMs: 3, strikes: 3 }));
+    expect(getModHealth("a").map(row => row.code)).toEqual(["DISABLED", "BUDGET"]);
+    resetWasmMods(sdk);
+    step();
+    expect(sdk.props.get("x")).toBe(20);
+    expect(getModHealth("a")).toHaveLength(0);
+  });
+  it("reports budget strikes, resets consecutive count and refuses a disabled frame",async()=>{
+    const durations=[2.01,1.99,2.1,2.1,2.1];
+    const events:string[]=[];
+    let calls=0;
+    const r=await createWasmModRunner(MINIMAL_ABI_V1_WASM,{numInputs:2,numOutputs:2,
+      now(){const n=calls++;return n%2?durations[n>>1]!:0;},
+      onRunnerEvent:e=>events.push(e.kind+e.strikes)});
+    for(let i=0;i<4;i++)r.step(.01,[1,2]);
+    expect(()=>r.step(.01,[1,2])).toThrow(/disabled/);
+    expect(events).toEqual(["budget1","budget1","budget2","budget3","disabled3"]);
+    expect(()=>r.step(.01,[1,2])).toThrow(/disabled/);
+  });
+  it("reports a nonfinite result and bad buffer range before writing properties",async()=>{
+    const events:string[]=[];
+    const r=await createWasmModRunner(MINIMAL_ABI_V1_WASM,{numOutputs:2,onRunnerEvent:e=>events.push(e.kind)});
+    expect(()=>r.step(.01,[Number.MAX_VALUE,0])).toThrow(/Non-finite/);
+    expect(()=>r.step(.01,new Float64Array(9))).toThrow(/range/);
+    expect(events).toEqual(["nonfinite","bounds"]);
   });
 });
