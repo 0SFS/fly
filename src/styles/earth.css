@@ -31,6 +31,25 @@ body {
   overscroll-behavior: none;
 }
 
+/* Keep a full layout viewport for fixed HUD elements while the browser is pinched in. */
+body.sim-pinch-zoomed {
+  position: fixed;
+  inset: 0;
+}
+
+/* The body and centred top-layer dialogs each scale about the viewport's top left. */
+body.sim-pinch-zoomed,
+body.sim-pinch-zoomed dialog:modal {
+  transform-origin: calc(50% - 50vw) calc(50% - 50dvh);
+  transform: translate(var(--sim-pinch-x), var(--sim-pinch-y)) scale(calc(1 / var(--sim-pinch-scale)));
+}
+
+/* The camera already positions this outline using transformed canvas and HUD rects. */
+body.sim-pinch-zoomed > [data-camera-safe-area] {
+  zoom: var(--sim-pinch-scale);
+  translate: calc(-1 * var(--sim-pinch-x)) calc(-1 * var(--sim-pinch-y));
+}
+
 /*
  * Where the windows leave no room for a floating log, FOSS Earth hides it and
  * offers a Log tab. While the flight loads the window is inert, so the loading

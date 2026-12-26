@@ -8,6 +8,8 @@ import type { FlightLoadingScreen } from "./loading/createFlightLoadingScreen";
 const appMocks = vi.hoisted(() => ({
   createFlightSimApp: vi.fn(async () => ({ destroy: vi.fn() })),
   createPhoneControllerApp: vi.fn(async () => ({ destroy: vi.fn() })),
+  createReplayApp: vi.fn(async () => ({ destroy: vi.fn() })),
+  guardSimulatorZoom: vi.fn(),
   showReportOnly: vi.fn(),
   markReady: vi.fn(),
   reportFailure: vi.fn(),
@@ -46,6 +48,10 @@ vi.mock("./flight/createFlightSimApp", () => ({
   createFlightSimApp: appMocks.createFlightSimApp,
 }));
 
+vi.mock("./fullscreen/guardSimulatorZoom", () => ({ guardSimulatorZoom: appMocks.guardSimulatorZoom }));
+vi.mock("@0sfs/replay/createReplayApp", () => ({ createReplayApp: appMocks.createReplayApp }));
+vi.mock("./replay/replayHost", () => ({ replayHost: {} }));
+
 vi.mock("@0sfs/rc/createPhoneControllerApp", () => ({
   createPhoneControllerApp: appMocks.createPhoneControllerApp,
 }));
@@ -76,6 +82,7 @@ describe("application route", () => {
       identity: expect.objectContaining({ source: expect.any(String) }),
     });
     expect(appMocks.startDiagnostics).not.toHaveBeenCalled();
+    expect(appMocks.guardSimulatorZoom).not.toHaveBeenCalled();
     expect(appMocks.createFlightSimApp).not.toHaveBeenCalled();
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
     expect(document.getElementById("app-log")).toBeNull();
@@ -88,6 +95,7 @@ describe("application route", () => {
     await import("./main");
     await vi.waitFor(() => expect(appMocks.createFlightSimApp).toHaveBeenCalledOnce());
 
+    expect(appMocks.guardSimulatorZoom).toHaveBeenCalledBefore(appMocks.createFlightSimApp);
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
     expect(appMocks.createFlightSimApp).toHaveBeenCalledWith(document.getElementById("root"), {
       loadingScreen: expect.objectContaining({ show: expect.any(Function), setPhase: expect.any(Function) }),
@@ -159,12 +167,20 @@ describe("application route", () => {
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
   });
 
+  it("guards replay camera zoom before the replay starts", async () => {
+    window.history.replaceState(null, "", "/replay/");
+    await import("./main");
+    await vi.waitFor(() => expect(appMocks.createReplayApp).toHaveBeenCalledOnce());
+    expect(appMocks.guardSimulatorZoom).toHaveBeenCalledBefore(appMocks.createReplayApp);
+  });
+
   it("loads the phone controller at /rc/ without booting either simulator", async () => {
     window.history.replaceState(null, "", "/rc/#v=1&peer=desktop-id&join=invitation");
 
     await import("./main");
     await vi.waitFor(() => expect(appMocks.createPhoneControllerApp).toHaveBeenCalledOnce());
 
+    expect(appMocks.guardSimulatorZoom).not.toHaveBeenCalled();
     // With the flight HUD's attitude indicator for the pitch/roll pad, loaded only when the pad asks.
     expect(appMocks.createPhoneControllerApp).toHaveBeenCalledWith(document.getElementById("root"), { loadAttitude: expect.any(Function) });
     expect(appMocks.createFlightSimApp).not.toHaveBeenCalled();
@@ -199,12 +215,15 @@ describe("application route", () => {
   it("keeps a useful loading error visible when application initialization rejects", async () => {
     window.history.replaceState(null, "", "/?mode=flight");
     const failure = new Error("Offline");
+    const releaseZoom = vi.fn();
+    appMocks.guardSimulatorZoom.mockReturnValueOnce(releaseZoom);
     appMocks.createFlightSimApp.mockRejectedValueOnce(failure);
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     await import("./main");
 
     await vi.waitFor(() => expect(document.querySelector('#app-log [data-tone="error"]')).not.toBeNull());
+    expect(releaseZoom).toHaveBeenCalledOnce();
     expect(document.getElementById("app-log")!.hidden).toBe(false);
     expect(document.querySelector('#app-log [data-tone="error"] .game-log__actions button')!.textContent).toBe("Reload and try again");
     expect(document.querySelector('#app-log .game-log__line[data-tone="error"]')!.textContent).toContain("could not initialize. Open the report for details, then reload to try again.\nError: Offline");

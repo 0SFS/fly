@@ -6,13 +6,10 @@ import { getAppSettings } from "foss-earth/settings";
 import { attachBootLog, isBrowserRecoveryPage, markBrowserAppReady, reportBrowserAppFailure, whenIsolationSettled } from "@g-ai/3d-ui/browser";
 import { appRouteFrom, canonicalAppLocation, flightHref, FOSS_EARTH_URL, type AppRoute } from "@0sfs/rc/appRoute";
 import { offerFullscreen } from "./fullscreen/fullscreen";
+import { guardSimulatorZoom } from "./fullscreen/guardSimulatorZoom";
 import { createFlightLoadingScreen, type FlightLoadingScreen } from "./loading/createFlightLoadingScreen";
 import type { LoadingDiagnosticsSnapshot } from "./loading/loadingDiagnostics";
 import { installGoogleTilesOutage, requestedGoogleTilesFault } from "./flight/testing/googleTilesOutage";
-
-function appRoute(): AppRoute {
-  return appRouteFrom(new URL(window.location.href));
-}
 
 function canonicalizeLocation(): void {
   const here = new URL(window.location.href);
@@ -24,16 +21,17 @@ function canonicalizeLocation(): void {
   if (next) window.history.replaceState(window.history.state, "", next);
 }
 
-function isFlightMode(): boolean {
-  return appRoute() === "flight";
-}
-
 function clearBootShell(): void {
   document.getElementById("app-log")?.remove();
 }
 
-async function bootApp(rootElement: HTMLElement, loading: FlightLoadingScreen | null, log: GameLog | null, diagnostics: AppDiagnostics | null): Promise<void> {
-  const route = appRoute();
+async function bootApp(
+  route: AppRoute,
+  rootElement: HTMLElement,
+  loading: FlightLoadingScreen | null,
+  log: GameLog | null,
+  diagnostics: AppDiagnostics | null,
+): Promise<void> {
   const trace = <T,>(operation: string, run: () => Promise<T>): Promise<T> => loading?.trace ? loading.trace(operation, run) : run();
 
   if (route === "remote") {
@@ -117,13 +115,14 @@ function startRecordedLog(): { log: GameLog; diagnostics: AppDiagnostics; end():
 }
 
 function startPage(rootElement: HTMLElement): void {
-  if (isFlightMode() && wantsReportOnly(window.location.search)) {
+  const route = appRouteFrom(new URL(window.location.href));
+  if (route === "flight" && wantsReportOnly(window.location.search)) {
     clearBootShell();
     showReportOnly(rootElement, { settings: getAppSettings(), identity: getAppIdentity() });
     markBrowserAppReady(document);
     return;
   }
-  const recorded = isFlightMode() ? startRecordedLog() : null;
+  const recorded = route === "flight" ? startRecordedLog() : null;
   const diagnostics = recorded?.diagnostics ?? null;
   const log = recorded?.log ?? null;
   // The log's history starts with the boot terminal's lines, and the log takes over from it at the first frame.
@@ -146,7 +145,9 @@ function startPage(rootElement: HTMLElement): void {
   loading?.setPhase("app", { state: "loading", detail: "Downloading application code" });
   if (log) offerFullscreen(log);
 
-  void bootApp(rootElement, loading, log, diagnostics).catch(async (error: unknown) => {
+  const releaseZoom = route === "flight" || route === "replay" ? guardSimulatorZoom(window) : null;
+  void bootApp(route, rootElement, loading, log, diagnostics).catch(async (error: unknown) => {
+    releaseZoom?.();
     reportBrowserAppFailure(document, "The application could not initialize.");
     console.error("Failed to bootstrap application.", error);
     if (loading) {
