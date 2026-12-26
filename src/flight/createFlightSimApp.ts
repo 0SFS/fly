@@ -498,6 +498,7 @@ export async function createFlightSimApp(
   options: FlightSimAppOptions = {},
 ): Promise<FlightSimAppHandle> {
   let current: FlightSessionHandle;
+  let starting: Promise<FlightSessionHandle> | null = null;
   let switching = false;
   let destroyed = false;
   const switchAbort = new AbortController();
@@ -553,12 +554,19 @@ export async function createFlightSimApp(
     diagnostics.checkpoint?.("aircraft-switch.txt", [heading, ...lines].join("\n").slice(0, 8192), true);
   };
   const switchAircraft = async (selection: AircraftSelection, reportError = false): Promise<string | null> => {
+    // The gallery already accepts input while the first placement is waiting
+    // for ground. Only a completed session has a position we can suspend.
+    if (starting) {
+      try { await starting; }
+      catch { return "The flight could not start. Retry the flight before changing aircraft."; }
+    }
+    if (destroyed) return null;
     let retainedReport = "";
     const failureReport = async (...failure: string[]): Promise<string> => redactIssueReport([
       ...failure,
       await current.report().catch(() => retainedReport),
     ].join("\n"), reportSecrets(getAppSettings()));
-    if (switching || destroyed) return failureReport("An aircraft switch is already in progress.");
+    if (switching) return failureReport("An aircraft switch is already in progress.");
     const parameters = registerFlightSettings(getAppSettings());
     switching = true;
     let previous: FlightSessionState;
@@ -690,7 +698,9 @@ export async function createFlightSimApp(
     } finally { switching = false; }
   };
   try {
-    current = await createFlightSimSession(rootElement, sessionOptions, { weather, onAircraftSwitch: switchAircraft });
+    starting = createFlightSimSession(rootElement, sessionOptions, { weather, onAircraftSwitch: switchAircraft });
+    current = await starting;
+    starting = null;
   } catch (error) {
     weather.dispose();
     overlay.dispose();
@@ -2345,8 +2355,19 @@ async function createFlightSimSession(
   };
   for (const id of GROUND_PARAMETER_IDS) stopWatching.push(parameters.watch(id, followGroundSettings));
   const aircraftId: AircraftId = initialAircraftId;
+  const holdForAircraftSwitch = (): void => {
+    aircraftSwitching = true;
+    hudBar?.setResumeBlocked?.(true);
+    inputManager.setPaused(true);
+  };
+  const requestAircraftSwitch: FlightSessionOptions["onAircraftSwitch"] = (...args) => {
+    // A selection during initial placement waits for a session to suspend.
+    // Keep the flight paused across that handoff, including preset imports.
+    if (worldLoading && !aircraftSwitching) holdForAircraftSwitch();
+    return session.onAircraftSwitch(...args);
+  };
   setDroneRemovalSwitch((_modId, removedAircraftIds) => {
-    if (removedAircraftIds.includes(aircraftId)) void session.onAircraftSwitch({ aircraftId: "cessna-172", lodId: "auto" });
+    if (removedAircraftIds.includes(aircraftId)) void requestAircraftSwitch({ aircraftId: "cessna-172", lodId: "auto" });
   });
   let aircraftLodId: AircraftLodId = initialAircraftSelection.lodId;
   let aircraftGenerationId: string = initialAircraftSelection.generationId ?? getAircraftFamilyForAircraft(aircraftId).variants[0]?.id ?? "cessna-172";
@@ -2363,7 +2384,7 @@ async function createFlightSimSession(
           aircraftSettingSwitchQueued = false;
           if (disposed || aircraftSwitching) return;
           const selection = readAircraftSelection(parameters);
-          if (selection.aircraftId !== aircraftId) void session.onAircraftSwitch(selection, true);
+          if (selection.aircraftId !== aircraftId) void requestAircraftSwitch(selection, true);
         });
       }
       return;
@@ -2917,9 +2938,9 @@ async function createFlightSimSession(
   const startArrivalCamera = (preview: FlightState): void => {
     if (engineTest || session.switching) return;
     mountFlightWorld();
-    if (!aircraft || !floatingOrigin || !runtime.scene.onBeforeRenderObservable) return;
+    if (!aircraft || !floatingOrigin) return;
     const target = aircraft.getViewMode() === "first" ? aircraft.firstPersonCamera : aircraft.thirdPersonCamera;
-    if (typeof target.getWorldMatrix !== "function") return;
+    if (typeof target?.getWorldMatrix !== "function") return;
     arrivalCamera?.dispose();
     floatingOrigin.apply(preview);
     arrivalCamera = createLoadingCamera({ scene: runtime.scene, target,
@@ -2934,10 +2955,8 @@ async function createFlightSimSession(
     if (progress) arrivalCamera.update(progress);
   };
   previewPlacement = preview => { if (worldLoading) floatingOrigin?.apply(preview); };
-  const finishArrivalForOverride = (overridden: boolean): void => {
-    if (overridden) arrivalCamera?.update({ minimumReady: true, finalReady: true, estimatedRemainingMs: 0 });
-  };
-  const waitForArrival = async (signal: AbortSignal): Promise<void> => {
+  const waitForArrival = async (signal: AbortSignal, overridden: boolean): Promise<void> => {
+    if (overridden && !signal.aborted) arrivalCamera?.spawnNow();
     while (arrivalCamera && !arrivalCamera.isFinished()) {
       if (disposed || signal.aborted) throw new DOMException("Placement cancelled.", "AbortError");
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -3478,8 +3497,7 @@ async function createFlightSimSession(
     const prepared = regionPreparation.prepare(runtime, preview, abort.signal, { aircraftAltitudeMeters: prior.altMeters });
     startArrivalCamera(preview);
     return prepared.then(async terrain => {
-      finishArrivalForOverride(terrain.overridden);
-      await waitForArrival(abort.signal);
+      await waitForArrival(abort.signal, terrain.overridden);
       if (disposed || abort.signal.aborted) return false;
       const destination = { ...location, altMeters: terrain.altitudeMeters };
       const state = placeAircraftAtLocation(destination, terrain.groundHeightMeters);
@@ -4484,7 +4502,7 @@ async function createFlightSimSession(
     onViewModeChange: (mode) => { arrivalCamera?.dispose(); arrivalCamera = null; aircraft?.setViewMode(mode); phoneSession?.syncStatus(); runtime.requestRender(); },
     onAircraftApply: async (selection) => {
       const next = normalizeAircraftSelection(selection);
-      if (next.aircraftId !== aircraftId) return session.onAircraftSwitch(next);
+      if (next.aircraftId !== aircraftId) return requestAircraftSwitch(next);
       const saveError = writeAircraftSelection(parameters, next);
       if (saveError) return redactIssueReport([
         saveError, await diagnostics.report({ allSettings: true }).catch(() => ""),
@@ -4857,6 +4875,7 @@ async function createFlightSimSession(
       // The arrival camera comes down only once a gliding orbit has stopped too.
       setOrbitInputActive("glide", localGlide.isActive("orbit") || phoneGlide.isActive("orbit"));
       cockpitLook.step();
+      arrivalCamera?.step();
       return;
     }
     flightTicks++;
@@ -5075,7 +5094,7 @@ async function createFlightSimSession(
       const phoneDrone = phoneSession?.getDroneCommand() ?? null;
       if (phoneDrone && isDroneAircraftId(phoneDrone.droneId) && phoneDrone.droneId !== (aircraftId as string) && phoneDrone.droneId !== requestedDroneId) {
         requestedDroneId = phoneDrone.droneId;
-        void session.onAircraftSwitch({ aircraftId: phoneDrone.droneId as AircraftId, lodId: "auto" });
+        void requestAircraftSwitch({ aircraftId: phoneDrone.droneId as AircraftId, lodId: "auto" });
       }
       droneHooks()?.beforeStep({
         dtSeconds: physicsDt,
@@ -5407,9 +5426,7 @@ async function createFlightSimSession(
     get alive() { return !disposed; },
     suspend() {
       cancelArmament();
-      aircraftSwitching = true;
-      hudBar?.setResumeBlocked?.(true);
-      inputManager.setPaused(true);
+      holdForAircraftSwitch();
       const state = physicsLoop.getLatestState() ?? readFlightState(jsbsim.sdk);
       let position: { x: number; y: number } | undefined;
       const camera = runtime.scene.activeCamera;
@@ -5556,8 +5573,7 @@ async function createFlightSimSession(
     mountFlightWorld();
     startArrivalCamera(regionPreparation.target() ?? startupPreview);
     const terrain = await terrainReady;
-    finishArrivalForOverride(terrain.overridden);
-    await waitForArrival(startupAbort.signal);
+    await waitForArrival(startupAbort.signal, terrain.overridden);
     if (session.switching) {
       await new Promise<void>((resolve, reject) => {
         const deadline = performance.now() + 120_000;

@@ -78,6 +78,7 @@ vi.mock("@0sfs/ground-contact/createWheelSpinDebugOverlay", () => ({ createAircr
 vi.mock("@0sfs/ground-contact/createWheelSpinExperiment", () => ({ createWheelSpinExperiment: () => mocks.wheelSpin }));
 vi.mock("@0sfs/sound/createTireAudio", () => ({ createTireAudio: () => mocks.tireAudio }));
 vi.mock("@0sfs/aircraft/createAircraftModel", () => ({ createAircraftModel: () => mocks.aircraftModel }));
+vi.mock("./condensation/createCondensationVisuals");
 vi.mock("@0sfs/aircraft/createAircraftLights", () => ({ createAircraftLights: () => ({ refresh: vi.fn(), dispose: vi.fn() }) }));
 vi.mock("@0sfs/aircraft/aircraftAnimation", () => ({ applyAircraftRig: vi.fn(), readControlSurfaceState: () => ({ gearDownNorm: 1 }) }));
 vi.mock("./physics/fixedStepLoop", () => ({ HARD_GROUND_IMPACT_FAULT: "Hard ground impact. Reposition the aircraft to recover.", createFixedStepPhysicsLoop: vi.fn(() => mocks.physics) }));

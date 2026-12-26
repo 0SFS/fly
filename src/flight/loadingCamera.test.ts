@@ -38,9 +38,10 @@ describe("arrival timeline", () => {
   });
 });
 
-function cameraFixture(reducedMotion = false) {
+function cameraFixture(reducedMotion = false, anchor = Vector3.Zero(), rightHanded = false) {
   const engine = new NullEngine();
   const scene = new Scene(engine);
+  scene.useRightHandedSystem = rightHanded;
   const parent = new TransformNode("camera-parent", scene);
   parent.position.set(40, 30, 20);
   parent.rotationQuaternion = Quaternion.RotationYawPitchRoll(0.5, 0.2, 0.1);
@@ -48,22 +49,86 @@ function cameraFixture(reducedMotion = false) {
   target.parent = parent;
   target.rotationQuaternion = Quaternion.RotationYawPitchRoll(0.2, -0.15, 0.05);
   scene.activeCamera = target;
+  scene.activeCameras = [target];
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const render = vi.fn(), beginContinuous = vi.fn(), endContinuous = vi.fn();
   const gesture = { active: false };
-  const arrival = createLoadingCamera({ scene, target, anchor: Vector3.Zero(), up: Vector3.Up(), requestRender: render, reducedMotion,
+  const arrival = createLoadingCamera({ scene, target, anchor, up: Vector3.Up(), requestRender: render, reducedMotion,
     beginContinuous, endContinuous, isGestureActive: () => gesture.active });
   disposals.push(() => { arrival.dispose(); scene.dispose(); engine.dispose(); });
   return {
     scene, target, parent, arrival, render, beginContinuous, endContinuous, gesture,
-    frame(dt = 1 / 60) { now += dt * 1000; scene.onBeforeRenderObservable.notifyObservers(scene); },
+    frame(dt = 1 / 60) { now += dt * 1000; arrival.step(); },
     /** Frames for this long, in seconds. */
     frames(seconds: number) { for (let frame = 0; frame < Math.round(seconds * 60); frame++) this.frame(); },
   };
 }
 
 describe("loading camera", () => {
+  it("updates the primary camera before pose capture and leaves the rendered pose alone", () => {
+    const t = cameraFixture();
+    const presentation = t.scene.activeCamera!;
+    expect(t.scene.activeCameras?.[0] === presentation).toBe(true);
+    const start = presentation.position.clone();
+    t.arrival.update({ minimumReady: true, finalReady: true, groundReady: false, estimatedRemainingMs: 0 });
+    t.frames(1);
+    expect(presentation.position.equals(start)).toBe(true);
+    t.arrival.update({ minimumReady: true, finalReady: true, groundReady: true, estimatedRemainingMs: 0 });
+    t.frame();
+    const sampled = presentation.position.clone();
+    expect(sampled.equals(start)).toBe(false);
+    t.scene.onBeforeRenderObservable.notifyObservers(t.scene);
+    expect(presentation.position.equals(sampled)).toBe(true);
+    t.frames(1);
+    expect(t.scene.activeCameras?.[0] === t.target).toBe(true);
+  });
+
+  it("still returns from a drag after Spawn now even when terrain keeps reporting missing detail", () => {
+    const t = cameraFixture();
+    t.arrival.takeover();
+    t.arrival.spawnNow();
+    t.arrival.orbit(0.1, -0.2);
+    t.arrival.update({ minimumReady: false, finalReady: false, estimatedRemainingMs: null });
+    t.frames(ARRIVAL_RESUME_IDLE_MS / 1000 + ARRIVAL_RESUME_SECONDS + 0.2);
+    expect(t.arrival.isFinished()).toBe(true);
+    expect(t.scene.activeCamera).toBe(t.target);
+  });
+
+  it.each([true, false])("keeps the destination on the camera axis during arrival, drag and zoom (right handed %s)", rightHanded => {
+    const anchor = new Vector3(40, 30, 20);
+    const t = cameraFixture(false, anchor, rightHanded);
+    t.parent.rotationQuaternion = Quaternion.RotationYawPitchRoll(Math.PI - 222 * Math.PI / 180, -0.035, 0);
+    t.target.rotationQuaternion = null;
+    t.target.position.set(0, 2.2, -14);
+    t.target.setTarget(Vector3.Zero());
+    const expectCentered = () => {
+      const view = t.scene.activeCamera!.getViewMatrix(true);
+      const local = Vector3.TransformCoordinates(anchor, view);
+      expect(rightHanded ? -local.z : local.z).toBeGreaterThan(0);
+      expect(Math.hypot(local.x, local.y) / Math.abs(local.z)).toBeLessThan(0.00001);
+    };
+    expectCentered();
+    t.arrival.update({ minimumReady: true, finalReady: false, estimatedRemainingMs: null });
+    t.frames(1.5);
+    expectCentered();
+    const eye = t.scene.activeCamera!.position;
+    const before = eye.clone();
+    t.arrival.orbit(0.25, -0.43);
+    expectCentered();
+    expect(Vector3.Distance(eye, before)).toBeGreaterThan(100);
+    expect(Vector3.Distance(eye, anchor)).toBeCloseTo(Vector3.Distance(before, anchor), 3);
+    t.arrival.zoom(0.74);
+    expectCentered();
+    expect(Vector3.Distance(eye, anchor)).toBeCloseTo(Vector3.Distance(before, anchor) * 0.74, 3);
+    t.arrival.update({ minimumReady: true, finalReady: true, estimatedRemainingMs: 0 });
+    for (let i = 0; i < 140; i++) {
+      t.frame();
+      expectCentered();
+    }
+    expect(t.scene.activeCamera).toBe(t.target);
+  });
+
   it("waits for minimum detail then reaches the parented destination and releases ownership", () => {
     const t = cameraFixture();
     const presentation = t.scene.activeCamera!;
@@ -141,6 +206,18 @@ describe("loading camera", () => {
     expect(t.arrival.isFinished()).toBe(true);
     expect(t.scene.activeCamera).toBe(t.target);
   });
+  it("returns a manual view when minimum coverage is ready and finer detail is unavailable", () => {
+    const t = cameraFixture();
+    t.arrival.orbit(0.3, -0.25);
+    t.arrival.update({ state: "unavailable", minimumReady: false, finalReady: false, estimatedRemainingMs: null });
+    t.frames(3);
+    expect(t.arrival.isManual()).toBe(true);
+    t.arrival.update({ state: "unavailable", minimumReady: true, finalReady: false, estimatedRemainingMs: null });
+    t.frames(ARRIVAL_RESUME_SECONDS + 0.2);
+    expect(t.arrival.isFinished()).toBe(true);
+    expect(t.scene.activeCamera).toBe(t.target);
+  });
+
   it("holds continuous frames only while the camera travels, never while the pilot has it", () => {
     const t = cameraFixture();
     expect(t.beginContinuous).not.toHaveBeenCalled();

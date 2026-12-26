@@ -80,7 +80,9 @@ address bar, so later visits need no `?key=` and copied links do not carry it. T
 elevation provider chosen in the Map tab are written back to the URL as `mapSource` and
 `elevationSource`.
 
-Development and preview use port `7470` and stop if it is occupied. Override it explicitly with
+Development and preview use port `7470`. Running `npm run dev` again with no options
+prints the link to an existing Fly development server and exits. Other port conflicts
+stop startup. Override the port explicitly with
 `npm run dev -- --port <number>` or `npm run preview -- --port <number>`. Dev and preview
 share the default port, so give one an override to run both together. UMN Tour uses `8660`
 and FOSS Earth uses `3600`; [Local app ports](development-ports.md) records the full decision

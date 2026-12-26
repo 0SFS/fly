@@ -229,6 +229,7 @@ vi.mock("./hud/flightCompass", () => ({ createFlightCompass: () => ({ update: vi
 vi.mock("./combat/projectileView", () => ({ createProjectileView: () => ({ update: vi.fn(), dispose: vi.fn() }) }));
 vi.mock("@0sfs/aircraft/createPlaceholderAircraft", () => ({ createPlaceholderAircraft: () => mocks.aircraft }));
 vi.mock("@0sfs/aircraft/createAircraftModel", () => ({ createAircraftModel: () => mocks.aircraftModel }));
+vi.mock("./condensation/createCondensationVisuals");
 vi.mock("@0sfs/aircraft/createAircraftLights", () => ({ createAircraftLights: () => ({ refresh: vi.fn(), dispose: vi.fn() }) }));
 vi.mock("@0sfs/aircraft/aircraftAnimation", () => ({ applyAircraftRig: vi.fn(), readControlSurfaceState: vi.fn(() => ({ gearDownNorm: 0 })) }));
 vi.mock("./physics/fixedStepLoop", () => ({

@@ -139,6 +139,7 @@ vi.mock("@0sfs/ground-contact/ecefBridge", () => ({ readFlightState: () => mocks
 vi.mock("@0sfs/ground-contact/floatingOrigin", () => ({ createFloatingOrigin: () => ({ aircraftRoot: { setEnabled: vi.fn() }, apply: vi.fn(), dispose: vi.fn() }) }));
 vi.mock("@0sfs/aircraft/createPlaceholderAircraft", () => ({ createPlaceholderAircraft: () => mocks.aircraft }));
 vi.mock("@0sfs/aircraft/createAircraftModel", () => ({ createAircraftModel: () => mocks.aircraftModel }));
+vi.mock("./condensation/createCondensationVisuals");
 vi.mock("@0sfs/aircraft/createAircraftLights", () => ({ createAircraftLights: () => ({ refresh: vi.fn(), dispose: vi.fn() }) }));
 vi.mock("@0sfs/fuel/createExternalTankVisuals", () => ({ createExternalTankVisuals: () => ({
   ready: Promise.resolve(), sync: vi.fn(), jettison: vi.fn(), update: vi.fn(),
@@ -575,7 +576,7 @@ describe("0SFS phone integration", () => {
     // phone's lever offers the shutdown hold rather than a start.
     expect(options.getStatus().engine).toEqual({
       phase: expect.stringMatching(/^[A-Z][A-Z ]*$/), state: "running", start: 1,
-      kind: "piston", maxRpm: 2700,
+      kind: "piston", maxRpm: 2700, widget: "engine-tab",
       rotorBlades: { outer: 2, inner: null, outerEstimated: false, innerEstimated: false },
       orbs: { fps: 1000, turnsPerSecond: 2, maxPatternStep: 0.45, pixelRatio: 2, renderer: "auto" },
     });

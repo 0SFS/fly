@@ -2781,6 +2781,42 @@ describe("pause while loading and resumed flights", () => {
     };
   }
 
+  it("holds a confirmed aircraft switch until the initial session has a position to keep", async () => {
+    const loading = await startLoading();
+    await loading.untilFlightInput();
+    const requested = { aircraftId: "cirrus-vision-jet", lodId: "auto" } as const;
+    let switching!: Promise<string | null>;
+    await act(async () => { switching = Promise.resolve(mocks.controlPanelOptions!.onAircraftApply(requested)); });
+    await act(async () => mocks.hudBarOptions!.onPausedChange(false));
+    expect(mocks.aircraftModel.dispose).not.toHaveBeenCalled();
+    expect(getAppSettings().get("osfs.aircraft.id")).toBe("cessna-172");
+    const app = await loading.finish();
+    try {
+      await act(async () => { expect(await switching).toBeNull(); });
+      expect(getAppSettings().get("osfs.aircraft.id")).toBe(requested.aircraftId);
+      expect(mocks.runtime.setSimRunning).not.toHaveBeenCalledWith(true);
+      expect(mocks.regionLeases[0].release).toHaveBeenCalledOnce();
+    } finally { await act(async () => app.destroy()); }
+  });
+
+  it("stays paused when a shared aircraft setting changes during the first placement", async () => {
+    const loading = await startLoading();
+    await loading.untilFlightInput();
+    await act(async () => {
+      getAppSettings().setMany({ "osfs.aircraft.id": "cirrus-vision-jet", "osfs.aircraft.generation": "g1" });
+    });
+    expect(createJsbsimRuntime).toHaveBeenCalledTimes(1);
+    const app = await loading.finish();
+    try {
+      await act(async () => {
+        await vi.waitFor(() => expect(createJsbsimRuntime).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(document.querySelector<HTMLElement>(".flight-aircraft-switch")!.hidden).toBe(true));
+      });
+      expect(mocks.runtime.setSimRunning).not.toHaveBeenCalledWith(true);
+      expect(mocks.regionLeases[0].release).toHaveBeenCalledOnce();
+    } finally { await act(async () => app.destroy()); }
+  });
+
   it("starts the flight paused when pause is pressed before the simulator is ready", async () => {
     const loading = await startLoading();
     pressPause();

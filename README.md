@@ -21,7 +21,7 @@ npm run dev
 
 Open the URL Vite prints and add `/fly/` for the simulator or `/rc/` for the phone controller. For example, `https://127.0.0.1:7470/fly/`. The server's `/` goes to `/fly/`: the landing page is the website's, and its README shows how to build and preview the whole site.
 
-Development and preview default to port `7470` and stop if it is occupied. Use `-- --port <number>` to choose another port explicitly.
+Development and preview default to port `7470`. If Fly is already running there, plain `npm run dev` prints its link and exits. Other port conflicts stop startup. Use `-- --port <number>` to choose another port explicitly.
 
 [Local app ports](docs/development-ports.md) records all three apps' assignments,
 override commands, browser-storage implications and validation results.

@@ -154,12 +154,10 @@ fn main(input : FragmentInputs) -> FragmentOutputs {
     if (transmittance < 0.025) { break; }
   }
   if (!hasCloud || transmittance > 0.9999) { discard; }
-  var output : FragmentOutputs;
-  output.color = vec4<f32>(accumulated, 1.0 - transmittance);
+  fragmentOutputs.color = vec4<f32>(accumulated, 1.0 - transmittance);
   let clip = uniforms.worldViewProjection * vec4<f32>(firstCloudPoint, 1.0);
   if (abs(clip.w) < 0.000001) { discard; }
-  output.fragDepth = clamp(clip.z / clip.w, 0.0, 1.0);
-  return output;
+  fragmentOutputs.fragDepth = clamp(clip.z / clip.w, 0.0, 1.0);
 }
 `;
 

@@ -207,10 +207,14 @@ describe("aircraft selection panel", () => {
     expect(button(t.host, "Switch").disabled).toBe(false);
   });
 
-  it.each(["returned", "thrown"])("shows a fullscreen error report for %s switch failures", async failure => {
+  it.each(["returned", "thrown", "stack without message"])("shows a fullscreen error report for %s switch failures", async failure => {
     const t = await mount();
     if (failure === "returned") t.onApply.mockResolvedValue("Aircraft: cessna-172\nModel request failed: HTTP 404");
-    else t.onApply.mockRejectedValue(new Error("Physics package could not initialize"));
+    else {
+      const error = new Error("Physics package could not initialize");
+      if (failure === "stack without message") error.stack = "switchAircraft@flight.ts:377:4";
+      t.onApply.mockRejectedValue(error);
+    }
     await openGallery(t.host);
     await choose(t.host);
     await act(async () => button(t.host, "Confirm").click());
@@ -218,6 +222,10 @@ describe("aircraft selection panel", () => {
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector("h2")?.textContent).toBe("Could not change aircraft");
     expect(dialog.querySelector("pre")?.textContent).toContain(failure === "returned" ? "HTTP 404" : "Physics package could not initialize");
+    if (failure === "stack without message") {
+      button(dialog, "failure.txt").click();
+      expect(dialog.querySelector("pre")?.textContent).toContain("switchAircraft@flight.ts:377:4");
+    }
     expect(t.onSelectionChange).toHaveBeenLastCalledWith(normalizeAircraftSelection(activeSnapshot()));
     await act(async () => button(dialog, "Close").click());
     expect(t.host.querySelector("dialog")).toBeNull();

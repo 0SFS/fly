@@ -5,7 +5,7 @@ at predictable addresses.
 
 | App | Checkout under `~/gh/` | Default address | Mnemonic |
 | --- | --- | --- | --- |
-| 0SFS | `0sfs/fly` | `http://localhost:7470/fly/` (controller: `/rc/`) | 747 plus zero, for aviation |
+| 0SFS | `0sfs/fly` | `https://localhost:7470/fly/` (controller: `/rc/`) | 747 plus zero, for aviation |
 | UMN Tour | `UMN-VR/tour` | `http://localhost:8660/tour/` | U–M–N is 8–6–6 on a phone keypad, plus zero |
 | FOSS Earth | `foss-earth/app` | `http://localhost:3600/app/` | 360 degrees, for the globe |
 
@@ -15,10 +15,10 @@ Run `npm run dev` in each app's checkout. `npm run preview` serves its existing
 production build on the same default port; run `npm run build` first when a
 fresh build is needed.
 
-Both commands use `strictPort: true`: an occupied port stops startup rather
-than silently assigning the app another address. Dev and preview for the
-same app therefore need different ports if run together. An explicit
-override remains supported, for example in `0sfs/fly`:
+In `0sfs/fly`, plain `npm run dev` prints the link and exits if the Fly dev
+server already answers on port 7470. Both commands use `strictPort: true`,
+so other port conflicts stop startup. Dev and preview need different ports
+when run together. Use an explicit port to start another copy.
 
 ```sh
 npm run dev -- --port 7471

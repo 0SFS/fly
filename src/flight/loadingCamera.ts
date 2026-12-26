@@ -1,4 +1,8 @@
 import { Quaternion, UniversalCamera, Vector3, type Camera, type Scene } from "@babylonjs/core";
+import type { TerrainRegionProgress } from "foss-earth/runtime";
+
+type ArrivalProgress = Pick<TerrainRegionProgress, "minimumReady" | "finalReady" | "estimatedRemainingMs">
+  & { state?: TerrainRegionProgress["state"]; groundReady?: boolean };
 
 /** How long after the pilot last moved the camera a ready arrival comes down. */
 export const ARRIVAL_RESUME_IDLE_MS = 600;
@@ -48,12 +52,17 @@ export function createLoadingCamera(options: {
   isGestureActive?(): boolean;
 }) {
   const { scene, target, anchor, requestRender } = options;
+  const selectCamera = (camera: Camera) => {
+    // The renderer samples the first camera in the HUD's multi-camera list.
+    if (scene.activeCameras?.length) scene.activeCameras[0] = camera;
+    if (scene.activeCamera !== camera) scene.activeCamera = camera;
+  };
   // Reduced motion uses the regular, interactive camera immediately. It must
   // never leave a stationary presentation camera covering the flight camera.
   if (options.reducedMotion) {
-    scene.activeCamera = target;
+    selectCamera(target);
     return {
-      update() {}, orbit: () => false, zoom: () => false, takeover() {},
+      update() {}, step() {}, spawnNow() {}, orbit: () => false, zoom: () => false, takeover() {},
       isFinished: () => true, isManual: () => false, dispose() {},
     };
   }
@@ -62,19 +71,29 @@ export function createLoadingCamera(options: {
   presentation.minZ = target.minZ;
   presentation.maxZ = target.maxZ;
   presentation.fov = target.fov;
+  presentation.fovMode = target.fovMode;
   presentation.upVector.copyFrom(Vector3.Forward());
   presentation.setTarget(anchor);
-  const start = presentation.position.clone();
   const initialRotation = presentation.rotationQuaternion?.clone() ?? Quaternion.FromEulerVector(presentation.rotation);
   presentation.rotationQuaternion = initialRotation.clone();
   presentation.updateUpVectorFromRotation = true;
-  let minimum = false, ready = false, manual = false, disposed = false;
+  // Keep the eye's offset from the aircraft in camera coordinates. Turning
+  // the view must turn that offset too, even several kilometres overhead.
+  const inverse = new Quaternion();
+  const localOffset = (eye: Vector3, orientation: Quaternion, result: Vector3) =>
+    eye.subtractToRef(anchor, result).applyRotationQuaternionInPlace(inverse.copyFrom(orientation).conjugateInPlace());
+  const startOffset = localOffset(presentation.position, initialRotation, new Vector3());
+  const offset = new Vector3();
+  const placeEye = (local: Vector3) => {
+    presentation.position.copyFrom(local).applyRotationQuaternionInPlace(presentation.rotationQuaternion!).addInPlace(anchor);
+  };
+  let minimum = false, ready = false, manual = false, disposed = false, overridden = false;
   let held = false;
   const beginHold = () => { if (!held) { held = true; options.beginContinuous?.(); } };
   const releaseHold = () => { if (held) { held = false; options.endContinuous?.(); } };
   // When the pilot last had the camera, and its way down from where they left it.
   let lastGestureAt = -Infinity;
-  let descent: { position: Vector3; rotation: Quaternion; elapsed: number } | null = null;
+  let descent: { offset: Vector3; rotation: Quaternion; elapsed: number } | null = null;
   let remainingMs: number | null = null;
   let last = performance.now();
   const timeline = createArrivalProgress();
@@ -85,7 +104,7 @@ export function createLoadingCamera(options: {
     target.getViewMatrix(true);
     target.getWorldMatrix().decompose(scale, rotation, destination);
   };
-  scene.activeCamera = presentation;
+  selectCamera(presentation);
   const takeover = () => {
     manual = true;
     descent = null;
@@ -96,19 +115,23 @@ export function createLoadingCamera(options: {
     if (disposed) return;
     disposed = true;
     releaseHold();
-    scene.onBeforeRenderObservable.remove(observer);
-    if (scene.activeCamera === presentation) scene.activeCamera = target;
+    if (scene.activeCamera === presentation) selectCamera(target);
     presentation.dispose();
   };
-  // Eases from a pose towards the destination just read.
-  const travel = (position: Vector3, orientation: Quaternion, t: number) => {
+  // Interpolate in the rotating view so a centered aircraft stays centered.
+  // The destination can also have its own framing, such as a cockpit view.
+  const travel = (fromOffset: Vector3, orientation: Quaternion, t: number) => {
     const eased = t * t * (3 - 2 * t);
-    Vector3.LerpToRef(position, destination, eased, presentation.position);
+    localOffset(destination, rotation, offset);
+    Vector3.LerpToRef(fromOffset, offset, eased, offset);
     Quaternion.SlerpToRef(orientation, rotation, eased, presentation.rotationQuaternion!);
+    placeEye(offset);
     if (t === 1) dispose();
     else requestRender();
   };
-  const observer = scene.onBeforeRenderObservable.add(() => {
+  // Step in the flight tick, before the renderer samples the camera for
+  // frame generation, safe-area framing and the HUD.
+  const step = () => {
     if (disposed) return;
     const now = performance.now();
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
@@ -116,47 +139,58 @@ export function createLoadingCamera(options: {
     // Asset completion and the aircraft's normal camera update may select its
     // flight camera. This camera stays until it arrives, or until the pilot
     // explicitly selects another view or starts another placement.
-    scene.activeCamera = presentation;
+    selectCamera(presentation);
     if (manual) {
       // The pilot's camera until the map is ready and they have let it go.
       if (!ready) return;
       if (options.isGestureActive?.()) lastGestureAt = now;
       if (now - lastGestureAt < ARRIVAL_RESUME_IDLE_MS) { requestRender(); return; }
       manual = false;
-      descent = { position: presentation.position.clone(), rotation: presentation.rotationQuaternion!.clone(), elapsed: 0 };
+      descent = { offset: localOffset(presentation.position, presentation.rotationQuaternion!, new Vector3()),
+        rotation: presentation.rotationQuaternion!.clone(), elapsed: 0 };
       beginHold();
     }
     if (descent) {
       readTarget();
       descent.elapsed += dt;
-      travel(descent.position, descent.rotation, Math.min(1, descent.elapsed / ARRIVAL_RESUME_SECONDS));
+      travel(descent.offset, descent.rotation, Math.min(1, descent.elapsed / ARRIVAL_RESUME_SECONDS));
     } else if (minimum) {
       readTarget();
-      travel(start, initialRotation, timeline.step(dt, remainingMs, ready));
+      travel(startOffset, initialRotation, timeline.step(dt, remainingMs, ready));
     }
-  });
+  };
+  const update = (progress: ArrivalProgress) => {
+    if (disposed || overridden) return;
+    // The surrounding region can finish before the ground under the aircraft.
+    const unavailable = progress.state === "unavailable";
+    if (progress.groundReady === false && !unavailable) return;
+    minimum ||= progress.minimumReady;
+    ready = progress.finalReady || (progress.minimumReady && unavailable);
+    remainingMs = progress.estimatedRemainingMs;
+    if (minimum && !manual) beginHold();
+    if (minimum) requestRender();
+  };
   requestRender();
   return {
-    update(progress: { minimumReady: boolean; finalReady: boolean; estimatedRemainingMs: number | null }) {
-      if (disposed) return;
-      minimum ||= progress.minimumReady;
-      ready = progress.finalReady;
-      remainingMs = progress.estimatedRemainingMs;
-      if (minimum && !manual) beginHold();
-      if (minimum) requestRender();
+    step, update,
+    spawnNow() {
+      // The lease keeps reporting progress after the pilot bypasses the wait.
+      update({ minimumReady: true, finalReady: true, estimatedRemainingMs: 0 });
+      overridden = true;
     },
     orbit(yaw: number, pitch: number): boolean {
       if (disposed || !Number.isFinite(yaw) || !Number.isFinite(pitch)) return false;
       takeover();
+      localOffset(presentation.position, presentation.rotationQuaternion!, offset);
       presentation.rotationQuaternion!.multiplyInPlace(Quaternion.RotationYawPitchRoll(yaw, pitch, 0)).normalize();
+      placeEye(offset);
       requestRender();
       return true;
     },
     zoom(factor: number): boolean {
       if (disposed || !Number.isFinite(factor) || factor <= 0) return false;
       takeover();
-      const direction = Vector3.Forward(scene.useRightHandedSystem).applyRotationQuaternion(presentation.rotationQuaternion!);
-      presentation.position.addInPlace(direction.scale((1 - factor) * Math.max(1, Vector3.Distance(presentation.position, anchor))));
+      presentation.position.subtractInPlace(anchor).scaleInPlace(factor).addInPlace(anchor);
       requestRender();
       return true;
     },

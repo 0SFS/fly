@@ -29,8 +29,10 @@ has nothing finer than a target, its finest detail is ready: a Google tile with
 no finer children, or raster elevation at the finest level the map shows or its
 source has (zoom 15 for the default source). A spawn waits only for detail the
 map has and has not yet drawn inside the region, never for detail that does not
-exist. A separate minimum-detail column discovers center ground height for new
-AGL starts even when the formal sphere is high above terrain.
+exist. A separate vertical column finds the ground directly under the aircraft,
+even when the sphere is high above it. During placement Fly keeps that ground
+at the requested detail through altitude adjustments so a coarse tile cannot
+repeatedly replace a finer one. After placement the normal flight region takes over.
 
 Regions follow the aircraft during flight without a map-readiness pause. A sphere
 is a streaming volume, not an empty bubble that must fit above every surface.
@@ -126,17 +128,23 @@ stance's clearance at its roll and pitch) gives JSBSim ground 10 km below
 instead, and the terrain contact then asks about placement. The engine test stand
 is the exception: it is held down, so it is always placed standing on its gear.
 
-The camera begins overhead for world entry and approved destination moves, starts
-an eased approach at minimum readiness, and aims to arrive 0.5 seconds before the
-estimated final detail. Without an estimate it uses a three-second approach.
-Early completion shortens the remaining transition smoothly; late completion
-waits at the destination. Camera gestures hold the view where the pilot puts it
-while the map loads. Once the map is ready and the pilot has let go (no drag,
-swipe, stick, phone pad or gliding orbit for 0.6 seconds), the camera comes
-down from there in 1.5 seconds, and the aircraft starts once it arrives;
-another gesture holds it again. Explicit view selection returns to the normal aircraft camera.
-Reduced motion uses that camera immediately. Aircraft switches retain their
-existing view.
+The camera begins overhead for world entry and approved destination moves. It
+orbits and zooms around the aircraft while the map loads. Once minimum coverage
+and the requested ground detail are ready, it eases into the chosen aircraft
+view. It aims to arrive 0.5 seconds before the estimated final detail. Without
+an estimate the approach takes three seconds. Early completion shortens the
+approach smoothly. If loading takes longer, the camera waits at the destination.
+
+A gesture holds the view. Once final detail is ready and the pilot has let go
+for 0.6 seconds, the camera comes down from there in 1.5 seconds. Another drag,
+swipe, stick input, phone pad input or gliding orbit holds it again. If finer
+detail is unavailable, minimum coverage is enough for the return. Choosing
+**Spawn now anyway** bypasses the map wait even if the pilot moves the camera
+again. Explicit view selection and reduced motion use the aircraft view
+immediately.
+
+An aircraft switch confirmed during initial loading pauses the flight. The
+switch waits for the first placement so it can keep that position and view.
 
 ## Verification
 
