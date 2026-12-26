@@ -40,6 +40,24 @@ describe("fixedStepPhysicsLoop pause", () => {
   });
 });
 
+it("uses an aircraft stance when its custom plant has no JSBSim contact units", () => {
+  const run = vi.fn(() => true);
+  const sdk = {
+    run,
+    getPropertyValue: (path: string) => path === "position/h-sl-ft" ? -0.45 / 0.3048 : 0,
+  } as unknown as JSBSimSdk;
+  const loop = createFixedStepPhysicsLoop(sdk, undefined, {
+    physicsHz: DEFAULT_PHYSICS_HZ,
+    groundClearanceFallbackMeters: () => 0.119,
+  });
+
+  loop.update(DEFAULT_DT, () => true);
+
+  expect(run).not.toHaveBeenCalled();
+  expect(loop.getGroundImpact()?.depthMeters).toBeCloseTo(0.569, 6);
+  expect(loop.getGroundImpact()?.contact).toBeNull();
+});
+
 it("seeds interpolation with the new position on reset, including while paused", () => {
   let latitude = 10;
   const sdk = { run: () => true, getPropertyValue: (key: string) => key === "position/lat-geod-deg" ? latitude : key === "position/h-sl-ft" ? 1000 : 0 } as unknown as JSBSimSdk;

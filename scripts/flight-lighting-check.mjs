@@ -41,7 +41,7 @@ await build({
       { find: "@foss-earth/engine/settings", replacement: path.join(fossEarth, "engine/src/settings/index.ts") },
       { find: "@foss-earth/engine", replacement: path.join(fossEarth, "engine/src/index.ts") },
     ],
-    dedupe: ["@babylonjs/core", "@g-ai/3d-ui"],
+    dedupe: ["@babylonjs/core", "@g-ai/tabs-ui"],
     conditions: ["source", ...defaultClientConditions],
     preserveSymlinks: true,
   },

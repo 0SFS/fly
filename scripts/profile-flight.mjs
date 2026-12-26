@@ -31,24 +31,69 @@
  *   --gl-counts       counts every WebGL2 call a frame. It slows the frame: do not time a run that uses it.
  *   --timeline        records a DevTools trace of the window: main-thread time by kind, outside the sections too.
  *                     It slows the frame: do not time a run that uses it.
- * Output: build/profile-flight/<local time>/report.json and a screenshot per run.
+ * Output: build/profile-flight/<timestamp>/report.json, profile.json, profile.html and a screenshot per run.
+ * --read=file renders a saved report offline. --json writes the shared profile to stdout.
  */
 import { readFile, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "vite";
+import { flightProfileHtml, flightProfileReport, mapMeasurements, sessionMeasurements } from "./profile-flight-report.mjs";
 import { evaluate, openChrome, waitForExpression } from "./headless-chrome.mjs";
 import { assertFlightProfilePath, flightGoogleKey, flightProfileOptions, prepareFlightProfileOutput, redactFlightProfile, writeFlightProfileArtifact } from "./profile-flight-options.mjs";
 import { GL_COUNTS_SOURCE, glCallCounts, slowFrameComposition, timelineSummary } from "./profile-flight-analysis.mjs";
 import { resolvePagesDistFile } from "./pagesDistFile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const arg = (name, fallback) => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const { route, headed, seconds, settleSeconds, timeoutSeconds, cpuThrottle, traceFrames, glCounts, timeline, settings } = flightProfileOptions(process.argv.slice(2));
-const buildOnly = process.argv.includes("--build-only");
+let argv = process.argv.slice(2);
+if (argv.includes("--help")) {
+  console.log(`node scripts/profile-flight.mjs [--runs=webgpu-webgpu] [--seconds=10] [--settle=5] [--headed]
+  [--route=cruise|low|coastal] [--timeout=600] [--headless] [--set=id=value]
+  [--cpu-throttle=N] [--trace-frames=N] [--gl-counts] [--timeline] [--no-build|--build-only]
+  [--out=build/directory] [--json] [--map-details]
+  --map-details adds terrain memory, reuse and 3D queue diagnostics. Use separate runs for timing.
+node scripts/profile-flight.mjs --gui
+  Set up a run in Chrome. The launcher closes before measuring the flight.
+node scripts/profile-flight.mjs --read=report.json [--out=build/directory] [--json]
+  --read loads report.json or profile.json offline without building or launching Chrome.
+  Open the generated profile.html locally. --json prints profile.json to stdout.`);
+  process.exit(0);
+}
+if (argv.includes("--gui")) {
+  if (argv.length !== 1) throw new Error("Use --gui by itself to choose a flight profile.");
+  const { chooseFlightProfile } = await import("./profile-flight-launcher.mjs");
+  argv = await chooseFlightProfile(root);
+  if (!argv) process.exit(0);
+  console.log("node scripts/profile-flight.mjs " + argv.join(" "));
+}
+const arg = (name, fallback) => argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
+const json = argv.includes("--json");
+const mapDetails = argv.includes("--map-details");
+const offline = argv.some(a => a === "--read" || a.startsWith("--read="));
+if (offline && (!arg("read") || argv.some(a => !/^--(read=.+|out=.+|json)$/.test(a)))) {
+  throw new Error("Use --read=file with optional --out=build/directory and --json.");
+}
+if (json && argv.includes("--build-only")) throw new Error("--json needs a measurement or --read=file.");
+if (json) console.log = console.error;
+const { route, headed, seconds, settleSeconds, timeoutSeconds, cpuThrottle, traceFrames, glCounts, timeline, settings } = flightProfileOptions(argv);
+const buildOnly = argv.includes("--build-only");
 const out = await prepareFlightProfileOutput(root, arg("out"));
 const writeArtifact = (name, contents) => writeFlightProfileArtifact(root, path.join(out, name), contents);
+async function publish(input) {
+  const profile = flightProfileReport(input);
+  const text = JSON.stringify(profile, null, 2);
+  await writeArtifact("profile.json", text);
+  await writeArtifact("profile.html", flightProfileHtml(profile));
+  if (json) process.stdout.write(text + "\n");
+  console.log(`Open ${path.relative(process.cwd(), path.join(out, "profile.html"))}`);
+}
+if (offline) {
+  await publish(JSON.parse(await readFile(arg("read"), "utf8")));
+} else {
+  await capture();
+}
+
+async function capture() {
 const RUNS = {
   "webgpu-webgpu": { globe: "webgpu", attitude: "webgpu" },
   "webgpu-canvas2d": { globe: "webgpu", attitude: "canvas2d" },
@@ -58,7 +103,7 @@ const RUNS = {
   "webgl2-webgl2-ubo": { globe: "webgl2", attitude: "webgl2", uniformBuffers: true },
 };
 const runNames = arg("runs", "webgpu-webgpu,webgpu-canvas2d,webgl2-canvas2d").split(",");
-for (const name of runNames) if (!RUNS[name]) throw new Error(`Unknown run ${name}; choose from ${Object.keys(RUNS).join(", ")}`);
+for (const name of runNames) if (!Object.hasOwn(RUNS, name)) throw new Error(`Unknown run ${name}; choose from ${Object.keys(RUNS).join(", ")}`);
 if (new Set(runNames).size !== runNames.length) throw new Error("Run configurations must be unique.");
 const googleKey = route && !buildOnly ? await flightGoogleKey() : null;
 if (route && !buildOnly && !googleKey) throw new Error("A W0 route needs GOOGLE_3D_TILES_KEY in the environment or an agreed .env.local file (legacy FOSS_EARTH_GOOGLE_KEY is accepted; see docs/benchmark-routes.html).");
@@ -66,8 +111,9 @@ const safe = value => redactFlightProfile(value, [googleKey]);
 
 const dist = path.join(out, "dist");
 await assertFlightProfilePath(root, dist);
-if (!process.argv.includes("--no-build")) {
+if (!argv.includes("--no-build")) {
   console.log("Building the app…");
+  const { build } = await import("vite");
   await build({ root, logLevel: "warn", build: { outDir: dist, emptyOutDir: true } });
 }
 if (buildOnly) {
@@ -115,7 +161,9 @@ function listenChrome(chrome) { chrome.onEvent(message => {
   })().catch(error => current.exceptions.push(safe(`interception: ${error.message}`)));
 }); }
 
-const SUMMARY = `(() => {
+const SUMMARY = startMs => `(() => {
+  const endMs = performance.now();
+  const route = window.osfsFlightRoute?.snapshot() ?? null;
   const summary = window.osfsFrameProfiler.summary();
   const text = selector => document.querySelector(selector)?.textContent?.trim() ?? null;
   return JSON.stringify({
@@ -124,7 +172,9 @@ const SUMMARY = `(() => {
     attitudeCanvas: Boolean(document.querySelector('.flight-hud__attitude canvas')),
     attitudeBackend: document.querySelector('.flight-hud__attitude canvas')?.dataset.attitudeBackend ?? null,
     gpuTimed: window.osfsFrameProfile?.gpuTimed() ?? null,
-    route: window.osfsFlightRoute?.snapshot() ?? null,
+    route,
+    ...(${sessionMeasurements})(window, route, ${JSON.stringify(startMs)}, endMs),
+    map: ${mapDetails ? `(${mapMeasurements})(window.fossTerrainPerformance?.snapshot())` : "null"},
     flightPerformance: window.osfsFlightPerformance?.snapshot() ?? null,
     render: { widthCss: innerWidth, heightCss: innerHeight, devicePixelRatio,
       widthPixels: document.querySelector('.flight-app__canvas')?.width ?? null,
@@ -174,7 +224,7 @@ async function stopTimeline(chrome, sessionId) {
   return text;
 }
 
-const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed, cpuThrottle, traceFrames, glCounts, timeline, settings,
+const report = { generatedAt: new Date().toISOString(), seconds, settleSeconds, route, headed, cpuThrottle, traceFrames, glCounts, timeline, mapDetails, settings,
   displayCompositing: headed, durationClock: route ? "accepted-physics-steps" : "wall-clock",
   baselineStatus: route ? "unverified-route-coverage" : "diagnostic", runs: {} };
 let interrupted = false;
@@ -215,11 +265,12 @@ try {
       `if (location.origin === ${JSON.stringify(ORIGIN)}) localStorage.setItem('foss-earth.settings.v1', ${JSON.stringify(JSON.stringify({ version: 1, values: { "map.source.googleKey": googleKey, "map.source.basemap": "google" } }))});`,
     }, sessionId);
     // Both renderers, and any --set values, apply to this visit only, so the runs do not depend on what an earlier one saved.
-    const query = new URLSearchParams({ flightPerf: "1", ...(route ? { dev: "1", route } : {}), renderer: run.globe,
+    const query = new URLSearchParams({ flightPerf: "1", ...(mapDetails ? { terrainCapture: "1" } : {}), ...(route ? { dev: "1", route } : {}), renderer: run.globe,
       "set.osfs.renderer.attitudeIndicator": run.attitude, ...Object.fromEntries(Object.entries(settings).map(([id, value]) => [`set.${id}`, value])) });
     await chrome.send("Page.navigate", { url: `${ORIGIN}/fly/?${query}` }, sessionId);
     try {
-      await waitForExpression(chrome, sessionId, "Boolean(window.osfsFrameProfiler) && window.osfsFrameProfiler.summary().frames > 60", 180000);
+      await waitForExpression(chrome, sessionId, "Boolean(window.osfsFrameProfiler) && window.osfsFrameProfiler.summary().frames > 60",
+        arg("timeout") === undefined ? 180000 : timeoutSeconds * 1000);
     } catch (error) {
       const shot = await chrome.send("Page.captureScreenshot", { format: "png" }, sessionId);
       await writeArtifact(`${name}-stuck.png`, Buffer.from(shot.data, "base64"));
@@ -228,6 +279,7 @@ try {
     // Throttled only once flying, so loading does not take N times as long.
     if (cpuThrottle > 1) await chrome.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle }, sessionId);
     if (traceFrames) await evaluate(chrome, sessionId, `window.osfsFrameProfiler.configure({ traceFrames: ${traceFrames} })`);
+    let startMs = null;
     if (route) {
       // The app resets the larger profiler window when the route actually
       // starts. Do not discard its first seconds while streaming settles.
@@ -239,10 +291,10 @@ try {
       // A fresh window, after the spawn's streaming has settled.
       if (timeline) await chrome.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { recordMode: "recordAsMuchAsPossible",
         includedCategories: ["toplevel", "devtools.timeline", "disabled-by-default-devtools.timeline", "v8.execute", "disabled-by-default-v8.gc"] } }, sessionId);
-      await evaluate(chrome, sessionId, `window.osfsFrameProfiler.enabled = false, window.osfsFrameProfiler.enabled = true${glCounts ? ", window.__osfsGlCounts.reset()" : ""}`);
+      startMs = await evaluate(chrome, sessionId, `window.osfsFrameProfiler.enabled = false, window.osfsFrameProfiler.enabled = true${glCounts ? ", window.__osfsGlCounts.reset()" : ""}, performance.now()`);
       await new Promise(resolve => setTimeout(resolve, seconds * 1000));
     }
-    const measured = JSON.parse(await evaluate(chrome, sessionId, SUMMARY));
+    const measured = JSON.parse(await evaluate(chrome, sessionId, SUMMARY(startMs)));
     if (timeline && !route) {
       const text = await stopTimeline(chrome, sessionId);
       await writeArtifact(`${name}-timeline.json`, text);
@@ -309,9 +361,12 @@ try {
     process.off("SIGTERM", stop);
     report.interrupted = interrupted;
     for (const directory of profileDirectories) await rm(directory, { recursive: true, force: true });
-    await writeArtifact("report.json", JSON.stringify(safe(report), null, 2));
+    const saved = safe(report);
+    await writeArtifact("report.json", JSON.stringify(saved, null, 2));
+    await publish(saved);
   }
 }
 if (report.error) console.error(report.error);
 console.log(`\nReport: ${path.relative(root, path.join(out, "report.json"))}`);
+}
 }

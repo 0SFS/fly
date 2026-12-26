@@ -29,7 +29,7 @@ import {
 } from "@foss-earth/sky";
 import { createSkyRuntime, type SkyRuntime } from "@foss-earth/sky/babylon";
 import { SKY_PARAMETERS } from "@foss-earth/sky/settings";
-import { createSettingsRegistry } from "@g-ai/3d-ui/settings";
+import { createSettingsRegistry } from "@g-ai/tabs-ui/settings";
 
 export type BackendKind = "webgpu" | "webgl2" | "webgl1";
 export type VariantKind = "legacy" | "fixed" | "candidate" | "haze";

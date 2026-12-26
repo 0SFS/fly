@@ -103,7 +103,7 @@
     "@foss-earth/gazetteer": "file:../../foss-earth/gazetteer",
     "@foss-earth/renderer": "file:../../foss-earth/renderer",
     "@foss-earth/weather": "file:../../foss-earth/weather",
-    "@g-ai/3d-ui": "file:../../g-ai/3d-ui",
+    "@g-ai/tabs-ui": "file:../../g-ai/tabs-ui",
     "@g-ai/ui": "file:../../g-ai/ui",
     "@g-ai/versioning": "file:../../g-ai/versioning",
     "foss-earth": "file:../../foss-earth/app",

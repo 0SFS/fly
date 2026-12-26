@@ -18,6 +18,26 @@ afterEach(() => { vi.unstubAllGlobals(); resetAppSettings(); });
 const FOSS_EARTH_SECTIONS = new Set(["basemap/detail", "controls/orbit"]);
 
 describe("flight parameter catalogue", () => {
+  it("lets live Debug controls override a force URL and reset to aircraft host defaults", () => {
+    const settings = createSettingsRegistry({ storage: null, searchParams: new URLSearchParams(
+      "forces=1&force-labels=0&force-arrow-scale=0.6&force-label-scale=0.25&force-scale=10&force-max-arrow=0.45&force-moment-scale=0.0002",
+    ) });
+    settings.register(OSFS_PARAMETERS);
+    settings.setHostDefault("osfs.forces.newtonsPerMeter", 36, "aircraft force profile");
+    expect(settings.get("osfs.forces.enabled")).toBe(true);
+    expect(settings.get("osfs.forces.labels")).toBe(false);
+    expect(settings.get("osfs.forces.labelScale")).toBe(0.25);
+    expect(settings.get("osfs.forces.arrowScale")).toBe(0.6);
+    expect(settings.get("osfs.forces.newtonsPerMeter")).toBe(10);
+    expect(settings.get("osfs.forces.maxArrowMeters")).toBe(0.45);
+    expect(settings.get("osfs.forces.newtonMetersPerDegree")).toBe(0.0002);
+    expect(settings.set("osfs.forces.labelScale", 0.5).ok).toBe(true);
+    expect(settings.get("osfs.forces.labelScale")).toBe(0.5);
+    expect(settings.set("osfs.forces.labelScale", 9).ok).toBe(false);
+    settings.reset("osfs.forces.newtonsPerMeter");
+    expect(settings.get("osfs.forces.newtonsPerMeter")).toBe(36);
+  });
+
   it("applies a velocity profile without overwriting the pilot’s orbit or response choices", () => {
     const settings = createSettingsRegistry({ storage: null });
     settings.register(OSFS_PARAMETERS);

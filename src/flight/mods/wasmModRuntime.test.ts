@@ -327,6 +327,31 @@ describe("flight module frame integrity",()=>{
     step();
     expect(sdk.props.get("y")).toBe(2.1);
   });
+  it("contains a latched aircraft controller fault while the outer physics step continues", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(MINIMAL_ABI_V1_WASM)));
+    registerWasmMod({ baseUrl: "https://example.test/", manifest: {
+      id: "signals", kind: "aircraft",
+      aircraft: { definitions: [{ id: "sample-craft" }] },
+      wasm: { path: "test.wasm", readProperties: ["in/a"], writeProperties: ["out/a"] },
+    } } as unknown as LoadedModRecord);
+    await waitForWasmMods();
+
+    const sdk = makeFakeSdk({ "in/a": Number.NaN, "simulation/sim-time-sec": 0 });
+    const onFault = vi.fn(() => true);
+    let physicsSteps = 0;
+    const advanceWorld = (time: number) => {
+      sdk.props.set("simulation/sim-time-sec", time);
+      stepWasmMods({ aircraftId: "sample-craft", dtSeconds: 1 / 120, sdk, terrainMeters: 0, onFault });
+      physicsSteps += 1;
+    };
+
+    expect(() => advanceWorld(0)).not.toThrow();
+    expect(() => advanceWorld(1 / 120)).not.toThrow();
+    expect(physicsSteps).toBe(2);
+    expect(onFault).toHaveBeenCalledTimes(2);
+    expect(onFault).toHaveBeenNthCalledWith(1, "signals", expect.stringContaining("in/a"));
+    expect(onFault).toHaveBeenNthCalledWith(2, "signals", expect.stringContaining("in/a"));
+  });
   it("logs consecutive budget faults once, blocks the third write and recovers on reset", async () => {
     const warn = vi.spyOn(flightLog, "warn").mockImplementation(() => {});
     const error = vi.spyOn(flightLog, "error").mockImplementation(() => {});

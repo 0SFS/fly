@@ -8,12 +8,13 @@ import { createPlaceholderAircraft } from "@0sfs/aircraft/createPlaceholderAircr
 import { createAirframe, G } from "@0sfs/multirotor/airframe";
 import { CONTROL, PLANT } from "@0sfs/multirotor/layout";
 import { createMultirotor, type AircraftSample, type FlightCommand, type Multirotor } from "@0sfs/multirotor/multirotor";
+import { DEFAULT_WAYPOINT_COST_WEIGHTS } from "@0sfs/multirotor/waypointGuidance";
 import { readFlightState, releaseFlightStateReads } from "@0sfs/ground-contact/ecefBridge";
 import { groundContactClearanceMeters } from "@0sfs/ground-contact/groundContactClearance";
 import type { QuadFlightModeData, QuadVehicleModData } from "@0sfs/mods/schema";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createDroneController, planDroneCommand, type DroneController, type DroneControllerStep } from "./droneController";
-import type { DroneStickCommand } from "./droneGate";
+import type { DroneStickCommand, DroneWaypointRequest } from "./droneGate";
 import { resolveQuadPropeller } from "./quadRegistry";
 import { buildDroneProfile } from "./droneTypes";
 import { drawnModelFeet, standingPitchRad } from "../testing/modelLowestPoints";
@@ -196,9 +197,11 @@ function report(lab: Lab, scenario: string, metrics: Record<string, number | str
 
 const centered: DroneStickCommand = { pitch: 0, roll: 0, vertical: 0, yaw: 0, yawMode: "angularVelocity",
   yawAngleDeg: null, gimbalPitchDeg: 0, sport: false, shutter: false, capture360: false };
-function controlledStep(lab: Lab, controller: DroneController, sticks: DroneStickCommand): DroneControllerStep {
+function controlledStep(
+  lab: Lab, controller: DroneController, sticks: DroneStickCommand, waypoint: DroneWaypointRequest | null = null,
+): DroneControllerStep {
   const start = performance.now();
-  const result = controller.step(lab.sdk, sticks, DT, 0);
+  const result = controller.step(lab.sdk, sticks, DT, 0, waypoint);
   if (!lab.sdk.run()) throw new Error("JSBSim stopped");
   lab.stepMs += performance.now() - start;
   lab.steps++;
@@ -310,6 +313,67 @@ describe.each(cases)("$id real JSBSim and multirotor", testCase => {
     report(lab, "hover", { heightErrorM: maxHeightError, targetRpm, frontLeftRpm: rpms[0], frontRightRpm: rpms[1],
       rearLeftRpm: rpms[2], rearRightRpm: rpms[3], rpmErrorPercent: maxRpmError * 100 });
     expect.soft(maxHeightError).toBeLessThan(0.2); expect.soft(maxRpmError).toBeLessThan(0.03);
+  });
+
+  it("flies a GPS waypoint through shared NED cost guidance on this quad airframe", async () => {
+    const lab = await boot(testCase, 10), controller = createDroneController(testCase.droneProfile);
+    controllers.push(controller);
+    const target: DroneWaypointRequest = {
+      targetId: "airframe-independent-north-leg",
+      targetLatitudeDeg: lab.values[slots["position/lat-geod-rad"]] / DEG + 0.00022,
+      targetLongitudeDeg: lab.values[slots["position/long-gc-rad"]] / DEG,
+      targetAltitudeMslM: lab.values[slots["position/h-sl-ft"]] * FT,
+      arrivalSpeedMps: 0.5,
+      arrivalRadiusM: 2,
+      landAtWaypoint: false,
+      costs: { ...DEFAULT_WAYPOINT_COST_WEIGHTS, arrivalSpeed: 2 },
+    };
+    let arrivalSeconds = Infinity;
+    let latest: DroneControllerStep | null = null;
+    for (let step = 0; step < 20 / DT; step++) {
+      latest = controlledStep(lab, controller, centered, target);
+      if (latest.waypointGuidance?.arrived) { arrivalSeconds = (step + 1) * DT; break; }
+    }
+    const latErrorM = Math.abs((target.targetLatitudeDeg - lab.values[slots["position/lat-geod-rad"]] / DEG) * 111320);
+    report(lab, "shared waypoint guidance", {
+      arrivalSeconds, latErrorM, arrivalSpeedMps: groundSpeed(lab),
+      costTotal: latest?.waypointGuidance?.costs.total ?? 0,
+    });
+    expect(latest?.waypointGuidance?.active).toBe(true);
+    expect(latest?.waypointGuidance?.arrived).toBe(true);
+    expect(arrivalSeconds).toBeLessThan(20);
+    expect(latErrorM).toBeLessThan(2.5);
+    expect(groundSpeed(lab)).toBeLessThan(2);
+  });
+
+  it("lands at an arrived waypoint with a terrain-gated soft descent", async () => {
+    const lab = await boot(testCase, 4), controller = createDroneController(testCase.droneProfile);
+    controllers.push(controller);
+    const target: DroneWaypointRequest = {
+      targetId: "airframe-independent-home-landing",
+      targetLatitudeDeg: lab.values[slots["position/lat-geod-rad"]] / DEG,
+      targetLongitudeDeg: lab.values[slots["position/long-gc-rad"]] / DEG,
+      targetAltitudeMslM: 0,
+      arrivalSpeedMps: 0,
+      arrivalRadiusM: 1.5,
+      landAtWaypoint: true,
+    };
+    let elapsedSeconds = 0;
+    let latest: DroneControllerStep | null = null;
+    for (let step = 0; step < 25 / DT; step++) {
+      latest = controlledStep(lab, controller, centered, target);
+      if (latest.waypointLanded) { elapsedSeconds = (step + 1) * DT; break; }
+    }
+    report(lab, "shared waypoint landing", {
+      elapsedSeconds, heightM: height(lab), touchdownSpeedMps: groundSpeed(lab),
+      tripodFeet: wow(lab).filter(value => value > 0.5).length,
+    });
+    expect(latest?.waypointGuidance?.landRequest).toBe(true);
+    expect(latest?.waypointLanded).toBe(true);
+    expect(elapsedSeconds).toBeGreaterThan(0);
+    expect(elapsedSeconds).toBeLessThan(25);
+    expect(groundSpeed(lab)).toBeLessThan(0.5);
+    expect(wow(lab)).toEqual([1, 1, 1, 1]);
   });
 
   for (const [modeName, mode] of Object.entries(testCase.quad.modes)) {

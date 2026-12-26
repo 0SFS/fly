@@ -1,16 +1,19 @@
-import { Matrix, UniversalCamera, Vector3, type TransformNode } from "@babylonjs/core";
+import { UniversalCamera, type TransformNode } from "@babylonjs/core";
 import { getAircraftDefinition } from "@0sfs/aircraft/aircraftCatalog";
-import { createRotatingProp } from "@0sfs/rotating-prop";
+import { createDroneRotorVisuals } from "./droneRotorVisuals";
 import { createCameraControlsPanel } from "@0sfs/drone-camera/cameraControls";
 import { poseVisualGimbal, slewGimbal } from "@0sfs/camera-gimbal";
 import { setDroneMeshHook } from "@0sfs/aircraft/droneMeshHook";
 import { readFlightState } from "@0sfs/ground-contact/ecefBridge";
 import type {
-  DroneFeatureHooks, DroneMeshMount, DroneMotorPosition, DroneMotorReading, DroneSimPort, DroneSimTargets, DroneSimTelemetry, DroneStepContext, DroneStill,
+  DroneFeatureHooks, DroneMeshMount, DroneMotorReading, DroneSimPort, DroneSimTargets, DroneSimTelemetry, DroneStepContext, DroneStill,
   DroneViewContext,
 } from "./droneGate";
 import {
-  activeAircraftId, droneHeldCapture, droneHeldGimbal, droneMotorTelemetry, droneRefusal, setDroneHeldGimbal, setDroneHeldCapture, setDroneAcousticTelemetry, setDroneMotorTelemetry, setDroneRefusal, setDroneTelemetry,
+  activeAircraftId, droneHeldCapture, droneHeldGimbal, droneMotorTelemetry, droneRefusal, droneWaypointRequestFor,
+  setDroneWaypointTelemetry,
+  setDroneHeldGimbal, setDroneHeldCapture, setDroneAcousticTelemetry, setDroneMotorTelemetry, setDroneRefusal,
+  setDroneTelemetry, setDroneWaypointRequest,
 } from "./droneGate";
 import { mountDroneProceduralMesh } from "./buildDroneProceduralMesh";
 import { CaptureRefusal, createCaptureRig, type CaptureOptions, type CaptureRig } from "@0sfs/drone-camera/captureFrame";
@@ -24,7 +27,6 @@ import { sphericalGrid } from "@0sfs/drone-camera/sphericalGrid";
 import { downloadZip } from "@0sfs/drone-camera/zipStore";
 import { buildDroneProfile, type DroneProfile } from "./droneTypes";
 import { createDroneCameraPreview } from "./droneCameraPreview";
-import { droneMotorPosition } from "./droneMotorTelemetry";
 import { createQuadEngineMonitor } from "@0sfs/engines/quadEngineMonitor";
 import { getAppSettings } from "foss-earth/settings";
 import { shootDroneStill, stillPose, wrap360 } from "./droneStill";
@@ -65,9 +67,7 @@ export function attach(registration: {
   let gimbal: DroneGimbalRig | null = null;
   let gimbalFor = "";
   let disposeMesh = () => {};
-  let rotorPivots: TransformNode[] = [];
-  let rotorPositions: DroneMotorPosition[] = [];
-  let rotors: ReturnType<typeof createRotatingProp>[] = [];
+  const rotorVisuals = createDroneRotorVisuals();
   let motorReadings: readonly DroneMotorReading[] = [];
   let hoverRpm = 0;
   let motorSimTime = 0;
@@ -352,12 +352,20 @@ export function attach(registration: {
       const rollBefore = mountActual.rollDeg, yawBefore = mountActual.yawDeg;
       mountActual.rollDeg = slewGimbal(mountActual.rollDeg, automaticGimbal ? 0 : mountTarget.rollDeg, step.dtSeconds,
         current.gimbalRollMinDeg ?? 0, current.gimbalRollMaxDeg ?? 0, current.gimbalSlewDeg);
-      mountActual.yawDeg = slewGimbal(mountActual.yawDeg, automaticGimbal ? 0 : mountTarget.yawDeg, step.dtSeconds,
+      mountActual.yawDeg = slewGimbal(mountActual.yawDeg, step.scenarioGimbalYawDeg ?? (automaticGimbal ? 0 : mountTarget.yawDeg), step.dtSeconds,
         current.gimbalYawMinDeg ?? 0, current.gimbalYawMaxDeg ?? 0, current.gimbalSlewDeg);
       const mountRate = Math.hypot(mountActual.rollDeg - rollBefore, mountActual.yawDeg - yawBefore) * Math.PI / 180 / step.dtSeconds;
       const planned = sequence.command(requested);
       commandedGimbalDeg = planned.gimbalPitchDeg;
-      const result = controllerNow.step(step.sdk, planned, step.dtSeconds, step.terrainMeters);
+      let waypointRequest = step.scenarioGimbalYawDeg === undefined ? droneWaypointRequestFor(current.id) : null;
+      const pilotOverride = [requested.pitch, requested.roll, requested.vertical, requested.yaw]
+        .some(axis => Math.abs(axis) >= current.deadzone);
+      if (waypointRequest && pilotOverride && !authority) {
+        setDroneWaypointRequest(current.id, null);
+        waypointRequest = null;
+      }
+      const result = controllerNow.step(step.sdk, planned, step.dtSeconds, step.terrainMeters, waypointRequest, step.motorsDisabled);
+      setDroneWaypointTelemetry(current.id, result.waypointGuidance, result.waypointLanded);
       noteSimStep(step, result);
       setDroneAcousticTelemetry({ aircraftId: current.id, propulsionId: current.propulsionId, ...result.acoustic });
       motorReadings = current.rotors.map((rotor, index) => ({
@@ -413,29 +421,8 @@ export function attach(registration: {
       lastView = view;
       if (view.terrainMeters !== undefined) terrain = view.terrainMeters;
       const definition = getAircraftDefinition(current.id as Parameters<typeof getAircraftDefinition>[0]);
-      const bindings = definition.rotors ?? [];
-      const pivots = bindings.map(binding => view.aircraftRoot.getChildTransformNodes?.().find(node => node.name === binding.node))
-        .filter((node): node is TransformNode => node !== undefined);
-      if (pivots.length !== rotorPivots.length || pivots.some((node, index) => node !== rotorPivots[index])) {
-        for (const rotor of rotors) rotor.dispose();
-        rotorPivots = pivots;
-        view.aircraftRoot.computeWorldMatrix(true);
-        const rootInverse = Matrix.Invert(view.aircraftRoot.getWorldMatrix());
-        rotorPositions = pivots.map(node => {
-          node.computeWorldMatrix(true);
-          const point = Vector3.TransformCoordinates(node.getAbsolutePosition(), rootInverse);
-          return droneMotorPosition(point.x, point.z);
-        });
-        rotors = pivots.map((node, index) => {
-          const binding = bindings.find(binding => binding.node === node.name)!;
-          // Physics spin is about body +Z (down); the visual axes point up.
-          return createRotatingProp({ node, axis: Vector3.FromArray(binding.axis), radius: binding.radiusMeters,
-            blades: binding.blades, direction: -current.rotors.find(rotor => rotor.position === rotorPositions[index])!.spin });
-        });
-      }
-      for (const [index, rotor] of rotors.entries()) {
-        const rpm = motorReadings.find(motor => motor.position === rotorPositions[index])?.rpm ?? 0;
-        rotor.update(rpm * Math.PI / 30, rotorSeconds, rotorSeconds === 0,
+      if (rotorVisuals.bind(view.aircraftRoot, current)) {
+        rotorVisuals.update(index => motorReadings[index]?.rpm ?? 0, rotorSeconds,
           getAppSettings().get<boolean>("osfs.aircraft.propellerDiscs") === true);
       }
       rotorSeconds = 0;
@@ -504,8 +491,7 @@ export function attach(registration: {
     dispose() {
       simPort.setAuthority(null);
       releaseController();
-      for (const rotor of rotors) rotor.dispose();
-      rotors = []; rotorPivots = [];
+      rotorVisuals.dispose();
       cameraPanel.destroy();
       preview.destroy();
       lastView = null;

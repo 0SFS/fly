@@ -64,12 +64,14 @@ These local dependencies are convenient for developing the repositories together
 
 The HUD is adapted in `src/flight/hud/createFlightHudBar.ts`. `FlightControlPanel.tsx` supplies the flight's tabs (Weather, Aircraft, Fuel, Autopilot, Controls, Remote Control, Sound, Engine, G-forces, Logging, Debug) to the shared `WindowOverlay`. Flight parameters homed in FOSS Earth's tabs (Map → Detail, Renderer → Instruments, Controls → Orbit) are drawn there by FOSS Earth; see [Flight settings](proposals/flight-settings.md). Debug → Frame budget wraps FOSS Earth's frame budget panel; the flight adds its `flight/*` sections to the runtime's profiler, and `flightPerf=1`, `window.osfsFrameProfiler` and `window.osfsFrameProfile` work as before. FOSS Earth owns both window slots, responsive fit, launchers, tab movement, minimize/restore behavior, and window styling, and its runtime hands the canvas the swipes and pinches no panel or instrument uses, so they move the flight camera as over the world. Every key binding asks gamepad-tools' `controlTakesKey` which keys a focused control keeps, so a dragged trim slider still lets W, A, S and D fly.
 
-On desktop, [the flight and replay pages](../src/fullscreen/guardSimulatorZoom.ts)
-let the camera and HUD handle a trackpad pinch before cancelling any unclaimed
-Ctrl+wheel event at the window. During a stall, [Gecko can zoom the page before
-the event handler runs](https://bugzilla.mozilla.org/show_bug.cgi?id=1866028#c3).
-When the page responds, the simulator follows the visual viewport's scale and
-offset so the toolbar and instruments stay in view. Keyboard page zoom still works.
+On desktop, the flight and replay pages enable `trackPageViewport`'s
+`cameraPinch` mode from `@g-ai/tabs-ui/browser` (the same shared viewport guard
+used by FOSS Earth's `mountGlobeApp`). It lets the camera and HUD handle a
+trackpad pinch before cancelling any unclaimed zoom event at the window. During
+a stall, [Gecko can zoom the page before the event handler runs](https://bugzilla.mozilla.org/show_bug.cgi?id=1866028#c3);
+when the page responds, the shared observer follows the visual viewport's scale
+and offset so the toolbar and instruments stay in view. Keyboard page zoom and
+touch-first devices keep their ordinary browser behavior.
 
 The standalone globe lives at [foss-earth.github.io](https://foss-earth.github.io/). 0SFS used to
 host a copy behind `?mode=globe`; that query now redirects there.

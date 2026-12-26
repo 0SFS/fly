@@ -2,7 +2,7 @@ import { NullEngine, Scene, TransformNode } from "@babylonjs/core";
 import type { JSBSimSdk } from "@felipegalind0/jsbsim";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POUND_FOOT_TO_NEWTON_METERS } from "@0sfs/aircraft/aircraftForces";
-import { createForcesDebugOverlay } from "./createForcesDebugOverlay";
+import { createForcesDebugOverlay, formatForceMagnitude } from "./createForcesDebugOverlay";
 
 const engines: NullEngine[] = [];
 afterEach(() => { for (const engine of engines.splice(0)) engine.dispose(); });
@@ -44,6 +44,14 @@ function fixture() {
 }
 
 describe("flight forces overlay lifecycle", () => {
+  it("keeps small-aircraft force and torque readings meaningful alongside jet loads", () => {
+    expect(formatForceMagnitude(2.118, "arrow")).toBe("2.12 N");
+    expect(formatForceMagnitude(10.791, "arrow")).toBe("10.8 N");
+    expect(formatForceMagnitude(0.0123, "arc")).toBe("12.3 mN·m");
+    expect(formatForceMagnitude(0.0000005, "arc")).toBe("<0.01 mN·m");
+    expect(formatForceMagnitude(200000, "arrow")).toBe("200 kN");
+  });
+
   it("does no native work while disabled, releases resources, and reacquires a fresh observer on enable", async () => {
     const t = fixture();
     t.overlay.update();

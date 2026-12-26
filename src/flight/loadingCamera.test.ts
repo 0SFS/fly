@@ -261,4 +261,54 @@ describe("loading camera", () => {
     expect(t.render).toHaveBeenCalledTimes(count);
     expect(t.arrival.zoom(0.8)).toBe(false);
   });
+
+  it("removes the temporary camera from the active multi-camera list before disposing its render passes", () => {
+    const t = cameraFixture();
+    const presentation = t.scene.activeCamera as UniversalCamera;
+    const overlay = new UniversalCamera("overlay-camera", Vector3.Zero(), t.scene);
+    t.scene.activeCameras = [presentation, overlay];
+    const disposeCamera = presentation.dispose.bind(presentation);
+    const disposeSpy = vi.spyOn(presentation, "dispose").mockImplementation(() => {
+      expect(t.scene.activeCameras?.map(camera => camera.name)).toEqual([t.target.name, overlay.name]);
+      disposeCamera();
+    });
+
+    t.arrival.dispose();
+
+    expect(t.scene.activeCamera).toBe(t.target);
+    expect(t.scene.activeCameras?.map(camera => camera.name)).toEqual([t.target.name, overlay.name]);
+    expect(disposeSpy).toHaveBeenCalledOnce();
+    expect(presentation.isDisposed()).toBe(true);
+  });
+
+  it("repairs the primary multi-camera entry before camera-change observers run", () => {
+    const t = cameraFixture();
+    const presentation = t.scene.activeCamera!;
+    const overlay = new UniversalCamera("overlay-camera", Vector3.Zero(), t.scene);
+    t.scene.activeCameras = [presentation, overlay];
+    let activeListAtChange: string[] | undefined;
+    const observer = t.scene.onActiveCameraChanged.add(() => {
+      activeListAtChange = t.scene.activeCameras?.map(camera => camera.name);
+    });
+
+    t.arrival.dispose();
+
+    t.scene.onActiveCameraChanged.remove(observer);
+    expect(activeListAtChange).toEqual([t.target.name, overlay.name]);
+    expect(presentation.isDisposed()).toBe(true);
+  });
+
+  it("replaces stale arrival entries with a camera the pilot selected during cleanup", () => {
+    const t = cameraFixture();
+    const presentation = t.scene.activeCamera!;
+    const other = new UniversalCamera("explicit-view", Vector3.Zero(), t.scene);
+    const overlay = new UniversalCamera("overlay-camera", Vector3.Zero(), t.scene);
+    t.scene.activeCamera = other;
+    t.scene.activeCameras = [presentation, overlay];
+
+    t.arrival.dispose();
+
+    expect(t.scene.activeCamera).toBe(other);
+    expect(t.scene.activeCameras?.map(camera => camera.name)).toEqual([other.name, overlay.name]);
+  });
 });

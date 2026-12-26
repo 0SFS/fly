@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTestFeedbackSession } from "@g-ai/3d-ui/diagnostics";
-import type { SettingsRegistry } from "@g-ai/3d-ui/settings";
+import { createTestFeedbackSession } from "@g-ai/tabs-ui/diagnostics";
+import type { SettingsRegistry } from "@g-ai/tabs-ui/settings";
 import type { SkyEnvironment } from "@foss-earth/sky/babylon";
 import {
   CLIMB_LIGHTING_PLAN_ID,

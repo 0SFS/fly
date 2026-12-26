@@ -2,7 +2,7 @@ import { validateWasmDiagnostics } from "@0sfs/mods/schema";
 import { flightLog } from "@0sfs/logging/flightLog";
 import { ModMonitor } from "./modHealth.ts";
 import { createWasmModRunner, type WasmModRunner } from "@0sfs/mods/wasmRunner";
-import type { LoadedModRecord, ModWasmParameter } from "@0sfs/mods";
+import type { LoadedModRecord, ModWasmEntry, ModWasmParameter } from "@0sfs/mods";
 import type { JSBSimSdk, PropertyBatch } from "@felipegalind0/jsbsim";
 
 export interface FlightControllerParameterEntry extends ModWasmParameter {
@@ -21,7 +21,9 @@ interface RegisteredWasmMod {
   /** When non-null, steps only while one of these aircraft IDs is active. */
   readonly aircraftIds: ReadonlySet<string> | null;
   readonly wasmUrl: string;
-  readonly sha256?: string;
+  readonly spec: ModWasmEntry;
+  /** Only the validated program can be shared by aircraft. Guest state belongs to this entry. */
+  program?: Uint8Array;
   readonly readProperties: readonly string[];
   readonly writeProperties: readonly string[];
   readonly parameters: readonly ModWasmParameter[];
@@ -30,6 +32,8 @@ interface RegisteredWasmMod {
   runner: WasmModRunner | null;
   loading: Promise<void> | null;
   error: string | null;
+  /** Latched guest runtime fault, separate from load errors so the sim can contain it. */
+  fault: string | null;
   disposed: boolean;
   boundSdk: JSBSimSdk | null;
   readBatch: PropertyBatch | null;
@@ -48,6 +52,8 @@ export interface WasmModStepContext {
   readonly sdk: JSBSimSdk;
   readonly aircraftId: string;
   readonly terrainMeters: number | null;
+  /** Handle a controller fault at the aircraft boundary; `true` keeps the world step running. */
+  readonly onFault?: (modId: string, message: string) => boolean;
 }
 
 const registered = new Map<string, RegisteredWasmMod>();
@@ -123,23 +129,28 @@ function bindSdkBatches(entry: RegisteredWasmMod, sdk: JSBSimSdk): void {
     }
   }
   entry.runner?.reset();
+  entry.fault = null;
   entry.writeFailed = false;
   entry.monitor.reset();
 }
 
 async function loadRunner(entry: RegisteredWasmMod): Promise<void> {
   try {
-    const response = await fetch(entry.wasmUrl);
-    if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${entry.wasmUrl}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (entry.sha256) {
-      const actual = await sha256Hex(bytes);
-      if (actual && actual.toLowerCase() !== entry.sha256.toLowerCase()) {
-        throw new Error(`WASM SHA-256 mismatch for ${entry.modId}: expected ${entry.sha256}, got ${actual}.`);
+    let bytes = entry.program;
+    if (!bytes) {
+      const response = await fetch(entry.wasmUrl);
+      if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${entry.wasmUrl}`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+      const expected = entry.spec.sha256;
+      if (expected) {
+        const actual = await sha256Hex(bytes);
+        if (actual && actual.toLowerCase() !== expected.toLowerCase()) {
+          throw new Error(`WASM SHA-256 mismatch for ${entry.modId}: expected ${expected}, got ${actual}.`);
+        }
       }
     }
     if (entry.disposed) return;
-    entry.runner = await createWasmModRunner(bytes, {
+    const runner = await createWasmModRunner(bytes, {
       sampleRateHz: 120,
       numInputs: entry.readProperties.length,
       numOutputs: entry.writeProperties.length,
@@ -154,6 +165,8 @@ async function loadRunner(entry: RegisteredWasmMod): Promise<void> {
       },
     });
     if (entry.disposed) return;
+    entry.runner = runner;
+    if (entry.aircraftIds) entry.program = bytes;
     entry.monitor.reset();
     entry.error = null;
   } catch (error: unknown) {
@@ -185,20 +198,30 @@ export function registerWasmMod(record: LoadedModRecord): void {
     flightLog.error("wasm/"+record.manifest.id,String(error));
     throw error;
   }
+  const entry = createEntry(record.manifest.id, resolveAssetUrl(record.baseUrl, wasm.path), wasm, aircraftIds);
+  registered.set(entry.modId, entry);
+  if (entry.parameters.length > 0) notifyParameterChange();
+  entry.loading = loadRunner(entry);
+}
+
+function createEntry(modId: string, wasmUrl: string, wasm: ModWasmEntry,
+  aircraftIds: ReadonlySet<string> | null, isolated = false): RegisteredWasmMod {
   const parameters = (wasm.parameters ?? []).map(spec => ({
     ...spec,
     default: clampParameterValue(spec, spec.default),
   }));
   const parameterValues = new Map<string, number>(parameters.map(p => [p.property, p.default]));
-  const entry: RegisteredWasmMod = {
-    modId: record.manifest.id,
-    monitor: new ModMonitor(record.manifest.id,aircraftIds,wasm.diagnostics,wasm.writeProperties),
+  return {
+    modId,
+    // Keep secondary diagnostics out of the active aircraft's Flight Controller tab.
+    monitor: new ModMonitor(isolated ? modId + "/secondary" : modId,
+      isolated ? new Set<string>() : aircraftIds, wasm.diagnostics, wasm.writeProperties),
     usesCamera: wasm.readProperties.some(path => path === "view/camera-heading-rad" || path === "view/camera-heading-valid"),
     writeFailed: false,
     gearIndex: wasm.gearRequestProperty ? wasm.writeProperties.indexOf(wasm.gearRequestProperty) : -1,
     aircraftIds,
-    wasmUrl: resolveAssetUrl(record.baseUrl, wasm.path),
-    sha256: wasm.sha256,
+    wasmUrl,
+    spec: wasm,
     readProperties: [...wasm.readProperties],
     writeProperties: [...wasm.writeProperties],
     parameters,
@@ -207,6 +230,7 @@ export function registerWasmMod(record: LoadedModRecord): void {
     runner: null,
     loading: null,
     error: null,
+    fault: null,
     disposed: false,
     boundSdk: null,
     readBatch: null,
@@ -215,18 +239,54 @@ export function registerWasmMod(record: LoadedModRecord): void {
     writeValues: new Float64Array(wasm.writeProperties.length),
     lastSimTime: null,
   };
-  registered.set(entry.modId, entry);
-  if (parameters.length > 0) notifyParameterChange();
-  entry.loading = loadRunner(entry);
+}
+
+function disposeEntry(entry: RegisteredWasmMod): void {
+  if (entry.disposed) return;
+  entry.disposed = true;
+  unbind(entry);
+  entry.monitor.dispose();
+  entry.runner = null;
+  entry.program = undefined;
+}
+
+/** A second airborne copy of an installed aircraft needs its own WASM memory,
+ * parameter values, property batches, fault latch and integrator clock. */
+export async function createIsolatedAircraftController(aircraftId: string, sdk: JSBSimSdk,
+  parameters: Readonly<Record<string, number>>) {
+  const source = [...registered.values()].find(entry => entry.aircraftIds?.has(aircraftId));
+  if (!source) throw new Error(`No installed WASM controller for ${aircraftId}.`);
+  await source.loading;
+  if (!source.program || source.disposed) throw new Error(source.error ?? `Controller for ${aircraftId} is unavailable.`);
+  const entry = createEntry(source.modId, source.wasmUrl, source.spec, new Set([aircraftId]), true);
+  try {
+    for (const [key, value] of Object.entries(parameters)) {
+      const spec = entry.parameters.find(param => param.property === key);
+      if (!spec || !Number.isFinite(value)) throw new Error(`Invalid controller setting ${key} for ${aircraftId}.`);
+      entry.parameterValues.set(key, clampParameterValue(spec, value));
+    }
+    entry.program = source.program;
+    await loadRunner(entry);
+    if (entry.error || source.disposed) throw new Error(entry.error ?? `Controller for ${aircraftId} was removed.`);
+    const entries = [entry];
+    return {
+      step(context: Omit<WasmModStepContext, "sdk" | "aircraftId">) {
+        if (entry.disposed || source.disposed) throw new Error(`Controller for ${aircraftId} was removed.`);
+        stepEntries(entries, { ...context, sdk, aircraftId });
+      },
+      dispose() { disposeEntry(entry); },
+    };
+  } catch (error) {
+    disposeEntry(entry);
+    throw error;
+  }
 }
 
 /** Removes a mod's WASM runtime entry when uninstalled. */
 export function unregisterWasmMod(modId: string): void {
   const entry = registered.get(modId);
   if (!entry) return;
-  entry.disposed = true;
-  unbind(entry);
-  entry.monitor.dispose();
+  disposeEntry(entry);
   registered.delete(modId);
   if (entry.parameters.length > 0) notifyParameterChange();
 }
@@ -316,6 +376,7 @@ export function resetWasmMods(sdk?: JSBSimSdk): void {
     if (sdk && entry.boundSdk !== sdk) continue;
     entry.lastSimTime = null;
     entry.runner?.reset();
+    entry.fault = null;
     entry.writeFailed = false;
     entry.parametersDirty = true;
     if (entry.runner) entry.monitor.reset();
@@ -347,10 +408,26 @@ export function needsCameraHeading(aircraftId: string): boolean {
 /** Steps every active WASM mod once before JSBSim integrates the current tick. */
 export function stepWasmMods(context: WasmModStepContext): void {
   if (registered.size === 0) return;
+  stepEntries(registered.values(), context);
+}
+
+function stepEntries(entries: Iterable<RegisteredWasmMod>, context: WasmModStepContext): void {
   const { dtSeconds, sdk, aircraftId, terrainMeters } = context;
-  for (const entry of registered.values()) {
+  for (const entry of entries) {
     if (entry.aircraftIds && !entry.aircraftIds.has(aircraftId)) continue;
     if (entry.error) throw new Error(entry.error);
+    if (entry.writeFailed) {
+      const message = "Reset required after a failed property write";
+      if (context.onFault?.(entry.modId, message)) {
+        entry.fault = message;
+        continue;
+      }
+      throw new Error(message);
+    }
+    if (entry.fault) {
+      if (context.onFault?.(entry.modId, entry.fault)) continue;
+      throw new Error(entry.fault);
+    }
     if (!entry.runner) throw new Error("WASM module still loading. " + entry.modId);
     let phase = "bind";
     try {
@@ -415,9 +492,13 @@ export function stepWasmMods(context: WasmModStepContext): void {
       entry.writeFailed = false;
       entry.monitor.tick(outputs,now,dtSeconds,aircraftId,mask);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       if (!entry.monitor.rows.some(r => r.severity === "error" && ["DISABLED","TRAP","BOUNDS","STATUS","NONFINITE","FRAME"].includes(r.code))) {
-        entry.monitor.status("FRAME",String(error),"error",entry.lastSimTime ?? 0,{},{aircraftId,phase});
+        entry.monitor.status("FRAME",message,"error",entry.lastSimTime ?? 0,{},{aircraftId,phase});
       }
+      entry.fault = message;
+      if (context.onFault?.(entry.modId, message)) continue;
+      entry.fault = null;
       throw error;
     }
   }

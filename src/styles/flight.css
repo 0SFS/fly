@@ -28,6 +28,48 @@
   touch-action: none;
 }
 
+.flight-dev-update {
+  position: fixed;
+  z-index: 12000;
+  inset: 12px 12px auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(720px, calc(100vw - 24px));
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding: 12px 14px;
+  border: 1px solid rgba(232, 182, 71, 0.65);
+  border-radius: 10px;
+  color: #f6f2e7;
+  background: rgba(23, 25, 28, 0.97);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  font: 500 14px/1.4 system-ui, sans-serif;
+}
+
+.flight-dev-update[hidden] { display: none; }
+.flight-dev-update__message { margin: 0; }
+.flight-dev-update__actions { display: flex; flex: none; gap: 8px; }
+.flight-dev-update__actions button {
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.08);
+  font: inherit;
+  cursor: pointer;
+}
+.flight-dev-update__reload { border-color: rgba(232, 182, 71, 0.7) !important; }
+.flight-dev-update__actions button:focus-visible { outline: 2px solid #e8b647; outline-offset: 2px; }
+
+@media (max-width: 560px) {
+  .flight-dev-update { align-items: stretch; flex-direction: column; gap: 8px; }
+  .flight-dev-update__actions { width: 100%; }
+  .flight-dev-update__actions button { flex: 1; }
+}
+
 /*
  * Interface → Scale → UI scale (osfs.ui.scale): the layers drawn over the view
  * zoom; the canvas and the g-vision layer keep the whole viewport. The toolbar

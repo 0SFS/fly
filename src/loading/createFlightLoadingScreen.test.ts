@@ -52,7 +52,7 @@ describe("flight loading log", () => {
     expect(log.hidden).toBe(false);
   });
 
-  it("leaves a live control usable, including one the app builds while loading shows", async () => {
+  it("leaves pause, settings, and map-provider controls usable while loading shows", async () => {
     const root = document.getElementById("root")!;
     screen = createFlightLoadingScreen();
     expect(root.hasAttribute("inert")).toBe(false);
@@ -60,7 +60,7 @@ describe("flight loading log", () => {
     // The app's HUD arrives during loading, with its pause button marked live.
     root.insertAdjacentHTML("beforeend", `
       <div id="app"><canvas id="canvas"></canvas>
-        <div id="bar"><button id="pause" ${LOADING_LIVE_ATTRIBUTE}>Pause</button><button id="settings">Settings</button></div>
+        <div id="bar"><button id="pause" ${LOADING_LIVE_ATTRIBUTE}>Pause</button><button id="settings">Settings</button><button id="map-provider">Map provider</button></div>
         <div id="panel"><button>Teleport</button></div>
       </div>`);
     await Promise.resolve();
@@ -68,8 +68,12 @@ describe("flight loading log", () => {
     const byId = (id: string) => document.getElementById(id)!;
     const inert = (element: Element): boolean => element.closest("[inert]") !== null;
     expect(inert(byId("pause"))).toBe(false);
-    for (const id of ["previous-focus", "canvas", "settings", "panel"]) expect(inert(byId(id))).toBe(false);
+    for (const id of ["previous-focus", "canvas", "settings", "map-provider", "panel"]) expect(inert(byId(id))).toBe(false);
     expect(root.getAttribute("aria-busy")).toBe("true");
+    const changeProvider = vi.fn();
+    byId("map-provider").addEventListener("click", changeProvider);
+    byId("map-provider").click();
+    expect(changeProvider).toHaveBeenCalledOnce();
 
     screen.hide();
     expect(document.querySelector("[inert]")).toBeNull();

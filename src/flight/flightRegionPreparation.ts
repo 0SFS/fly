@@ -43,6 +43,20 @@ export function createFlightRegionPreparation(options: {
     const show = options.parameters.get("osfs.region.show");
     lease?.setVisible(show === "always" || (show === "preparing" && waiting));
   };
+  const regionFor = (state: FlightState, request = flightRegion(state, options.drone, bodyRadius, options.parameters)) => (
+    waiting
+      ? {
+        ...request.region,
+        // Refine the narrow vertical column under the destination to fine detail
+        // while preparing, so an airborne or coarse-tile sphere cannot finish on
+        // a blobby ancestor tile that puts the aircraft underground moments later.
+        ground: {
+          googleErrorMeters: Math.min(request.final.googleErrorMeters, 1),
+          rasterZoom: request.final.rasterZoom,
+        },
+      }
+      : request.region
+  );
   const createLease = () => {
     if (!runtime || !current) return;
     const request = flightRegion(current, options.drone, bodyRadius, options.parameters);
@@ -50,7 +64,7 @@ export function createFlightRegionPreparation(options: {
     lease?.release();
     lease = null;
     const acquired = ++generation;
-    lease = runtime.prepareTerrainRegion({ ...request, onProgress: progress => {
+    lease = runtime.prepareTerrainRegion({ ...request, region: regionFor(current, request), onProgress: progress => {
       if (!lease || acquired !== generation) return;
       if (current) options.onProgress(progress, current);
       report?.(progress);
@@ -93,7 +107,7 @@ export function createFlightRegionPreparation(options: {
           const placedGround = overridden ? decidedGround : lease!.read().groundHeightMeters;
           if (overridden) {
             current = { ...current!, altMeters: altitude! };
-            lease!.update(flightRegion(current, options.drone, bodyRadius, options.parameters).region);
+            lease!.update(regionFor(current));
           }
           resolve({ altitudeMeters: current!.altMeters, groundHeightMeters: placedGround ?? undefined, overridden });
         };
@@ -132,7 +146,7 @@ export function createFlightRegionPreparation(options: {
             if (Math.abs(altitude - current!.altMeters) > 0.01) {
               current = { ...current!, altMeters: altitude };
               // The moved region reports again once its own coverage is measured.
-              lease?.update(flightRegion(current, options.drone, bodyRadius, options.parameters).region);
+              lease?.update(regionFor(current));
               options.onProgress(lease?.read() ?? progress, current);
               // The card never offers an altitude other than the one it shows.
               offerOverride();
@@ -140,11 +154,26 @@ export function createFlightRegionPreparation(options: {
             }
           }
           const hasAltitude = aboveGround === undefined || ground !== null;
+          const groundPending = progress.groundReady === false && progress.state !== "unavailable";
+          const minimumReady = progress.minimumReady && hasAltitude && !groundPending;
+          const detail = !hasAltitude && progress.minimumReady
+            ? "Waiting for ground height to place the aircraft above ground"
+            : groundPending && progress.minimumReady
+              ? "Refining ground height under the aircraft"
+              : minimumReady
+                ? progress.finalReady ? undefined : progress.state === "unavailable"
+                  ? "Basic map coverage is ready; finer map detail is unavailable."
+                  : "Basic map coverage is ready; higher map detail continues loading."
+                : progress.reason ?? (progress.minimumReady ? "Refining the map around your aircraft" : "Loading basic map coverage around your aircraft");
           options.loading.setPhase("terrain", {
-            state: progress.finalReady && hasAltitude ? "ready" : "loading",
-            detail: !hasAltitude && progress.finalReady ? "Waiting for ground height to place the aircraft above ground" : progress.reason ?? (progress.minimumReady ? "Refining the map around your aircraft" : "Loading basic map coverage around your aircraft"),
+            state: minimumReady ? "ready" : "loading",
+            detail,
           });
-          if (progress.finalReady && hasAltitude) { finish(false); return; }
+          if (minimumReady) {
+            // Keep the lease alive: it continues loading final detail around the aircraft in flight.
+            finish(false);
+            return;
+          }
           offerOverride();
         };
         reoffer = offerOverride;
@@ -170,7 +199,7 @@ export function createFlightRegionPreparation(options: {
       lastUpdate = now;
       const request = flightRegion(state, options.drone, bodyRadius, options.parameters);
       if (JSON.stringify([request.minimum, request.final]) !== targetSignature) createLease();
-      else lease.update(request.region);
+      else lease.update(regionFor(state, request));
     },
     read: () => lease?.read() ?? null,
     /** Applies a changed Show loading region setting. */
@@ -178,7 +207,7 @@ export function createFlightRegionPreparation(options: {
     setBodyRadius(radius: number) {
       if (!Number.isFinite(radius) || radius <= bodyRadius) return;
       bodyRadius = radius;
-      if (lease && current) lease.update(flightRegion(current, options.drone, bodyRadius, options.parameters).region);
+      if (lease && current) lease.update(regionFor(current));
     },
     dispose() { ++generation; cancelWait?.(); lease?.release(); lease = null; current = null; report = null; },
   };

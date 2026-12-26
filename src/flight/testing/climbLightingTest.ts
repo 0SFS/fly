@@ -1,7 +1,7 @@
 import { mountComparisonFeedback } from "foss-earth/diagnostics";
 import { createHelpTooltip } from "@g-ai/ui/controls";
-import type { ParameterValue, SettingsRegistry } from "@g-ai/3d-ui/settings";
-import type { TestFeedbackSession } from "@g-ai/3d-ui/diagnostics";
+import type { ParameterValue, SettingsRegistry } from "@g-ai/tabs-ui/settings";
+import type { TestFeedbackSession } from "@g-ai/tabs-ui/diagnostics";
 export interface ClimbLightingSkyEnvironment {
   readonly ev100: number;
   readonly meteredEv100: number;

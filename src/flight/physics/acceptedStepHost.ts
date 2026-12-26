@@ -3,7 +3,7 @@ import { readFlightState } from "@0sfs/ground-contact/ecefBridge";
 import { interpolateFlightState, type FlightState } from "@0sfs/ground-contact/flightState";
 import { flightLog } from "@0sfs/logging/flightLog";
 import { readContactDiagnostics } from "@0sfs/ground-contact/contactDiagnostics";
-import { groundContactClearanceMeters, lowestGroundContact } from "@0sfs/ground-contact/groundContactClearance";
+import { groundContactClearanceMeters, groundContactUnits, lowestGroundContact } from "@0sfs/ground-contact/groundContactClearance";
 import {
   createSimulationRecorder, invalidFlightStateReasons, restoreSimulation,
 } from "@0sfs/ground-contact/safeFlightState";
@@ -49,6 +49,8 @@ export interface AcceptedStepOptions {
   initialDriver?: StepDriverId;
   /** Deliberate arcade mode; numerical/absolute flight-state guards still apply. */
   getArcadeGroundLaunches?: () => boolean;
+  /** Fallback contact clearance for custom flight plants without JSBSim gear units. */
+  groundClearanceFallbackMeters?: (rollRad: number, pitchRad: number) => number;
   /** True when this state is coasting in the opt-in space domain instead of the atmosphere. */
   spaceOwns?: (state: FlightState) => boolean;
   /** Replaces `sdk.run()` for one step. Null is a fault while `spaceOwns` is true. */
@@ -337,7 +339,11 @@ export function createAcceptedStepHost(
       }
 
       const terrainMeters = sdk.getPropertyValue("position/terrain-elevation-asl-ft") * METERS_PER_FOOT;
-      const groundPenetration = terrainMeters + groundContactClearanceMeters(sdk, before.rollRad, before.pitchRad) - before.altMeters;
+      const hasNativeContacts = groundContactUnits(sdk).length > 0;
+      const measuredClearance = groundContactClearanceMeters(sdk, before.rollRad, before.pitchRad);
+      const fallbackClearance = hasNativeContacts ? 0 : options.groundClearanceFallbackMeters?.(before.rollRad, before.pitchRad) ?? 0;
+      const clearanceMeters = hasNativeContacts ? measuredClearance : Math.max(0, fallbackClearance);
+      const groundPenetration = terrainMeters + clearanceMeters - before.altMeters;
       if (!options.getArcadeGroundLaunches?.() && groundPenetration > MAX_GROUND_PENETRATION_METERS) {
         fault = HARD_GROUND_IMPACT_FAULT;
         impact = {

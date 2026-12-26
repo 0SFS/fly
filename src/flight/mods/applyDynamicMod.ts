@@ -55,9 +55,10 @@ function applyOne(record: LoadedModRecord): void {
     ...definition,
     lods: definition.lods.map(lod => ({ ...lod, path: assetPath(lod.path) })),
   }));
-  if (definitions.every(definition => AIRCRAFT_CATALOG.some(item => item.id === definition.id))) return;
-  const family = manifest.aircraft.family as unknown as AircraftFamilyDefinition;
-  registerAircraftMod({ ...family, thumbnail: { ...family.thumbnail, path: assetPath(family.thumbnail.path) } }, definitions);
+  if (!definitions.every(definition => AIRCRAFT_CATALOG.some(item => item.id === definition.id))) {
+    const family = manifest.aircraft.family as unknown as AircraftFamilyDefinition;
+    registerAircraftMod({ ...family, thumbnail: { ...family.thumbnail, path: assetPath(family.thumbnail.path) } }, definitions);
+  }
   for (const [id, profile] of Object.entries(manifest.aircraft.fdmProfiles)) {
     if (FDM_PROFILES[id as AircraftId]) continue;
     registerFdmProfile(id as AircraftId, profile as Parameters<typeof registerFdmProfile>[1]);

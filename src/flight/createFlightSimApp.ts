@@ -15,11 +15,12 @@ import { createFlightRegionPreparation } from "./flightRegionPreparation";
 import { createLoadingCamera } from "./loadingCamera";
 import { createFlightPlacementCoordinator } from "./placement/createFlightPlacementCoordinator";
 import { createTerrainOverlapNotice } from "./placement/createTerrainOverlapNotice";
-import { captureSimulation, restoreSimulation } from "@0sfs/ground-contact/safeFlightState";
+import { aircraftClearanceMeters, captureSimulation, restoreSimulation } from "@0sfs/ground-contact/safeFlightState";
 import { createFlightUiHost } from "./earthUiHost";
 import { createBenchmarkRouteController, forceBenchmarkRouteSettings, requestedBenchmarkRoute, type BenchmarkRouteController } from "./benchmarkRoutes";
+import { createDevUpdateNotice } from "./devUpdateNotice";
 import { attachResetButton } from "@g-ai/ui";
-import { bootStep, browserReportDownloads, describeIsolation, createTestFeedbackPanel, failBoot } from "@g-ai/3d-ui/browser";
+import { bootStep, browserReportDownloads, describeIsolation, createTestFeedbackPanel, failBoot } from "@g-ai/tabs-ui/browser";
 import { getAppSettings, TOOLBAR_ACTIVITY_OUTLINE_ID, TOOLBAR_EDIT_PRIORITIES_ID } from "foss-earth/settings";
 import { openAccountSession } from "foss-earth/account";
 import type { AgentRuntime, ExposedAgentApp } from "foss-earth/agent";
@@ -337,7 +338,7 @@ import {
 import { importLegacyWorldDetail, navigatorDeviceHints } from "./worldDetail";
 import { appHref } from "@0sfs/rc/appRoute";
 import { engineTestStandBootstrapOptions, engineTestStandInitialState, isEngineTestStandRequested, makeEngineTestStandUrl } from "@0sfs/engines/engineTestStand";
-import { createBrowserDataPanel } from "@g-ai/3d-ui/browser";
+import { createBrowserDataPanel } from "@g-ai/tabs-ui/browser";
 
 export interface FlightSimAppOptions {
   loadingScreen?: FlightLoadingScreen;
@@ -368,6 +369,8 @@ const PHONE_SWIPE_RADIANS = 5;
 
 /** How far above the floor it hit Move up leaves the lowest contact after a hard impact. */
 const IMPACT_LIFT_MARGIN_METERS = 0.1;
+/** A terrain recovery move leaves this much clearance beyond the aircraft's contact envelope. */
+const TERRAIN_RECOVERY_MARGIN_METERS = 0.17;
 
 /** The flight's instruments, as the cockpit screen and a headset's HUD pick them. */
 const FLIGHT_INSTRUMENTS = ".flight-hud-root, .flight-status-root";
@@ -938,9 +941,10 @@ async function createFlightSimSession(
   let arrivalCamera: ReturnType<typeof createLoadingCamera> | null = null;
   let previewPlacement: (state: FlightState) => void = () => {};
   let aircraftBodyRadius = droneAircraft ? 0.5 : 10;
+  const groundClearanceMeters = getFdmProfile(initialAircraftId).stance.staticMeters + TERRAIN_RECOVERY_MARGIN_METERS;
   const regionPreparation = createFlightRegionPreparation({
     parameters, drone: droneAircraft, loading,
-    groundClearanceMeters: getFdmProfile(initialAircraftId).stance.staticMeters + 0.17,
+    groundClearanceMeters,
     confirmRaise: (from, altitude, signal) => placement.request({
       destination: `${from.latDeg.toFixed(5)}, ${from.lonDeg.toFixed(5)} at ${altitude.toFixed(1)} m`,
       reason: `Raise the aircraft ${(altitude - from.altMeters).toFixed(1)} m to stand just above the ground loaded so far. Higher map detail may change this surface.`, signal,
@@ -983,6 +987,10 @@ async function createFlightSimSession(
   const panelRoot = rootElement.querySelector<HTMLElement>(".flight-panel-root");
   if (!canvas || !gVisionRoot || !hudRoot || !statusRoot || !shellRoot || !panelRoot) {
     throw new Error("Flight sim shell failed to mount.");
+  }
+  if (import.meta.env.DEV) {
+    const devUpdateNotice = createDevUpdateNotice({ document: rootElement.ownerDocument, baseUrl: import.meta.env.BASE_URL });
+    stopWatching.push(() => devUpdateNotice.dispose());
   }
 
   let bootstrapFailed = false;
@@ -1547,6 +1555,8 @@ async function createFlightSimSession(
   }, {
     physicsHz,
     getArcadeGroundLaunches: arcadeGroundLaunches,
+    groundClearanceFallbackMeters: (rollRad, pitchRad) => aircraftClearanceMeters(
+      getFdmProfile(initialAircraftId).stance, rollRad, pitchRad),
     spaceOwns: spaceOwnsFlight,
     spaceStep: coastFlightStep,
     spaceReasons: spaceStateReasons,
@@ -2266,11 +2276,17 @@ async function createFlightSimSession(
   let collisionDebugOverlay: ReturnType<typeof createCollisionDebugOverlay> | null = null;
   let wheelSpinDebugOverlay: ReturnType<typeof createAircraftWheelDebugOverlay> | null = null;
   let forcesDebugOverlay: ReturnType<typeof createForcesDebugOverlay> | null = null;
+  // Use only the loaded model, never the hidden full-size placeholder, the
+  // chase camera's safety radius or the diagnostic meshes themselves.
+  let forceModelSpanMeters: number | undefined;
   const meshInspector = createMeshInspector(runtime.scene, { requestRender: () => runtime.requestRender() });
   meshInspector.setEnabled(parameters.get("osfs.aircraft.wireframe"));
   stopWatching.push(parameters.watch("osfs.aircraft.wireframe", enabled => meshInspector.setEnabled(enabled)));
   const readForcesSettings = () => ({
     enabled: parameters.get("osfs.forces.enabled"),
+    modelSpanMeters: forceModelSpanMeters,
+    arrowScale: parameters.get("osfs.forces.arrowScale"),
+    labelScale: parameters.get("osfs.forces.labelScale"),
     newtonsPerMeter: parameters.get("osfs.forces.newtonsPerMeter"),
     maxArrowMeters: parameters.get("osfs.forces.maxArrowMeters"),
     labels: parameters.get("osfs.forces.labels"),
@@ -2293,7 +2309,8 @@ async function createFlightSimSession(
       });
     } else forcesDebugOverlay?.setSettings(settings);
   };
-  for (const id of ["osfs.forces.enabled", "osfs.forces.newtonsPerMeter", "osfs.forces.maxArrowMeters",
+  for (const id of ["osfs.forces.enabled", "osfs.forces.arrowScale", "osfs.forces.labelScale",
+    "osfs.forces.newtonsPerMeter", "osfs.forces.maxArrowMeters",
     "osfs.forces.labels", "osfs.forces.labelRefreshHz", "osfs.forces.controlSurfaces", "osfs.forces.newtonMetersPerDegree",
     "osfs.forces.arcRadiusMeters", "osfs.forces.maxArcDegrees"] as const) {
     stopWatching.push(parameters.watch(id, syncForcesDebugOverlay));
@@ -2872,6 +2889,8 @@ async function createFlightSimSession(
         }
         const radius = Vector3.Distance(min, max) / 2;
         if (Number.isFinite(radius) && radius > 0) {
+          forceModelSpanMeters = 2 * radius;
+          syncForcesDebugOverlay();
           aircraftBodyRadius = Math.max(aircraftBodyRadius, radius);
           regionPreparation.setBodyRadius(aircraftBodyRadius);
         }
@@ -3188,6 +3207,7 @@ async function createFlightSimSession(
     const onGround = groundOnly ? aircraftOnGround() : undefined;
     return {
       flightState,
+      groundHeightMeters: latestTerrainMeters ?? groundHeightUnder(flightState),
       condensationAir: {
         temperatureKelvin: condensationTemperatureKelvin,
         pressurePascal: condensationPressurePascal,
@@ -3431,17 +3451,21 @@ async function createFlightSimSession(
     });
   });
 
-  const describeDestination = (location: FlightLocation, altitude: number) =>
-    `${location.latDeg.toFixed(5)}, ${location.lonDeg.toFixed(5)} at ${altitude.toFixed(1)} m`;
+  const describeDestination = (location: FlightLocation, altitude: number, aboveGroundMeters?: number) =>
+    aboveGroundMeters !== undefined
+      ? `${location.latDeg.toFixed(5)}, ${location.lonDeg.toFixed(5)} at ${aboveGroundMeters.toFixed(1)} m AGL`
+      : `${location.latDeg.toFixed(5)}, ${location.lonDeg.toFixed(5)} at ${altitude.toFixed(1)} m`;
   const teleportToLocation = (location: FlightLocation, clearanceMeters = 0): Promise<boolean> => {
     const request = ++destinationRequest;
     const wasPaused = inputManager.isPaused();
     setSimulationPaused(true);
+    const requestedAgl = location.flightPreset?.mode !== "departure" && location.altitudeAboveGroundMeters !== undefined
+      ? location.altitudeAboveGroundMeters : undefined;
     const altitude = location.flightPreset?.mode === "departure"
       ? location.flightPreset.groundElevationMeters + getFdmProfile(aircraftId).stance.staticMeters + 0.17
       : location.altMeters ?? (physicsLoop.getLatestState() ?? initialState).altMeters;
     return placement.request({
-      destination: describeDestination(location, altitude),
+      destination: describeDestination(location, altitude, requestedAgl),
       reason: location.flightPreset ? `Move to the selected ${location.flightPreset.mode} position.` : "Move to your selected destination.",
     }).then(accepted => {
       if (disposed || request !== destinationRequest) return false;
@@ -3449,7 +3473,8 @@ async function createFlightSimSession(
         setSimulationPaused(wasPaused);
         return false;
       }
-      const placed = performLocationPlacement({ ...location, altMeters: altitude }, clearanceMeters);
+      const nextLocation = requestedAgl !== undefined ? location : { ...location, altMeters: altitude };
+      const placed = performLocationPlacement(nextLocation, clearanceMeters);
       setSimulationPaused(wasPaused);
       return placed;
     });
@@ -3482,25 +3507,46 @@ async function createFlightSimSession(
     loading.show({ title: "Preparing your destination", reset: true });
     for (const phase of ["app", "world", "flight", "assets"] as const) loading.setPhase(phase, { state: "ready" });
     const prior = physicsLoop.getLatestState() ?? initialState;
+    const aboveGroundMeters = location.flightPreset?.mode !== "departure" && location.altitudeAboveGroundMeters !== undefined
+      ? Math.max(location.altitudeAboveGroundMeters, clearanceMeters) : undefined;
     // The destination's motion for its forward cone: placement keeps the
     // ground speed along the new heading, and a departure starts stopped.
     const headingRad = (location.flightPreset?.headingDeg ?? location.headingDeg ?? prior.headingRad / RADIANS_PER_DEGREE) * RADIANS_PER_DEGREE;
     const groundSpeedFps = location.flightPreset?.mode === "departure" ? 0 : Math.hypot(prior.northVelocityFps, prior.eastVelocityFps);
+    const sampledDestinationGround = aboveGroundMeters !== undefined
+      ? runtime.surface.sample(location.latDeg, location.lonDeg)?.heightMeters : undefined;
+    const previewAltMeters = aboveGroundMeters !== undefined
+      ? sampledDestinationGround !== undefined && Number.isFinite(sampledDestinationGround)
+        ? sampledDestinationGround + Math.max(aboveGroundMeters, groundClearanceMeters)
+        : prior.altMeters
+      : location.altMeters ?? prior.altMeters;
     const preview: FlightState = { ...prior, latDeg: location.latDeg, lonDeg: location.lonDeg,
-      altMeters: location.altMeters ?? prior.altMeters, headingRad,
+      altMeters: previewAltMeters, headingRad,
       northVelocityFps: groundSpeedFps * Math.cos(headingRad), eastVelocityFps: groundSpeedFps * Math.sin(headingRad),
       verticalSpeedFps: location.flightPreset ? 0 : prior.verticalSpeedFps };
     floatingOrigin?.apply(preview);
-    runtime.setSimViewState({ ...location, zoomMeters: zoomMetersFromAltitude(preview.altMeters) });
+    runtime.setSimViewState({ ...location, zoomMeters: zoomMetersFromAltitude(aboveGroundMeters ?? preview.altMeters) });
     // The destination's own demand exists before the camera reads readiness:
     // the previous region's readiness says nothing about this one.
-    const prepared = regionPreparation.prepare(runtime, preview, abort.signal, { aircraftAltitudeMeters: prior.altMeters });
+    const prepared = regionPreparation.prepare(runtime, preview, abort.signal, {
+      ...(aboveGroundMeters !== undefined ? { aboveGroundMeters } : {}),
+      aircraftAltitudeMeters: prior.altMeters,
+    });
     startArrivalCamera(preview);
     return prepared.then(async terrain => {
       await waitForArrival(abort.signal, terrain.overridden);
       if (disposed || abort.signal.aborted) return false;
+      if (aboveGroundMeters !== undefined && !terrain.overridden) {
+        // The camera approach may have loaded a finer surface directly under
+        // the destination; place the aircraft above that latest ground sample.
+        const latestGround = runtime.surface.sample(location.latDeg, location.lonDeg)?.heightMeters;
+        if (latestGround !== undefined && Number.isFinite(latestGround)) {
+          terrain = { ...terrain, groundHeightMeters: latestGround, altitudeMeters: latestGround + Math.max(aboveGroundMeters, groundClearanceMeters) };
+        }
+      }
       const destination = { ...location, altMeters: terrain.altitudeMeters };
       const state = placeAircraftAtLocation(destination, terrain.groundHeightMeters);
+      latestTerrainMeters = terrain.groundHeightMeters ?? null;
       aircraftModel?.updateGearVisibility(readControlSurfaceState(jsbsim.sdk, aircraftId).gearDownNorm, true);
       followControlLaw();
       // An override waives only the map wait: terrain that later appears
@@ -3632,17 +3678,26 @@ async function createFlightSimSession(
     if (!proposal && !ignored) { overlapNotice.update(null); return; }
     const current = physicsLoop.getLatestState() ?? initialState;
     const ground = groundHeightUnder(current);
-    const clearance = getFdmProfile(aircraftId).stance.staticMeters + 0.17;
+    const clearance = aircraftClearanceMeters(getFdmProfile(aircraftId).stance, current.rollRad, current.pitchRad)
+      + TERRAIN_RECOVERY_MARGIN_METERS;
     // A pending proposal is the question; once the pilot chose to fly on,
     // only a status and an upward recovery move remain until the aircraft is clear.
-    const teleportAltitude = proposal ? proposal.altitudeMeters
+    const recoveryAltitude = proposal && proposal.reason !== "surface refinement" && proposal.deltaMeters >= 0
+      ? Math.max(proposal.altitudeMeters, proposal.groundHeightMeters + clearance)
+      : null;
+    const teleportAltitude = proposal ? recoveryAltitude ?? proposal.altitudeMeters
       : ground !== null && ground + clearance > current.altMeters + 0.01 ? ground + clearance : null;
-    const up = !proposal || proposal.deltaMeters >= 0;
+    // The card and confirmation include the same airframe clearance, even
+    // when the terrain proposal alone would leave a foot below the surface.
+    const moveMeters = proposal && teleportAltitude !== null
+      ? teleportAltitude - proposal.currentAltitudeMeters : null;
+    const up = moveMeters === null || moveMeters >= 0;
     overlapNotice.update({
       compact: !proposal,
       title: up ? "Inside terrain" : "Ground moved",
-      message: proposal
-        ? `Ground is ${formatShortDistance(proposal.deltaMeters)} ${up ? "above" : "below"} you.`
+      message: moveMeters !== null
+        ? up ? `Move up ${formatShortDistance(moveMeters)} to clear the ground.`
+          : `Move down ${formatShortDistance(moveMeters)} to the surface.`
         : ground === null ? "Inside terrain. Ground height unknown."
         : "Inside terrain. Contact resumes once you're clear.",
       teleportLabel: up ? "Move up" : "Move down",
@@ -3651,7 +3706,7 @@ async function createFlightSimSession(
         const pose = readFlightState(jsbsim.sdk);
         const pending = terrainContact.getRelocationProposal();
         const surface = ground;
-        const altitude = pending?.altitudeMeters ?? teleportAltitude;
+        const altitude = teleportAltitude;
         const signal = placementAbort.signal;
         // A pending proposal already holds physics; pausing and resuming
         // around it would decline it. Flight inside terrain holds still while asked.
@@ -3665,7 +3720,8 @@ async function createFlightSimSession(
           if (disposed || signal.aborted) return;
           // Only the exact situation that was shown may be applied.
           const moved = accepted && (pending
-            ? terrainContact.acceptRelocation(pending.id)
+            ? terrainContact.acceptRelocation(pending.id,
+              pending.reason === "surface refinement" ? undefined : altitude)
             : !terrainContact.getRelocationProposal() && terrainContact.isTerrainIgnored() && surface !== null);
           if (moved) {
             if (!pending) {
@@ -4260,7 +4316,7 @@ async function createFlightSimSession(
     window.removeEventListener("popstate", syncTestFeedbackUrl);
   });
   const diagnosticsParameters = ui.section(settings, { tab: "settings", section: "diagnostics", footer: diagnosticsSection.element });
-  const interfaceParameterSections = (["scale", "hud", "position", "log"] as const)
+  const interfaceParameterSections = (["scale", "hud", "safe-area", "position", "log"] as const)
     .map(section => ({ section, handle: ui.section(settings, { tab: "interface", section }) }));
   // The flight retains its existing controls. The bug shortcut alone follows
   // the shared Auto fit choice, with its priority in the same Toolbar home,
@@ -4296,11 +4352,11 @@ async function createFlightSimSession(
   const interfaceParameterPanels = interfaceParameterSections.map(({ section, handle }) => ({
     id: section, title: settings.getSectionTitle("interface", section), element: handle.element,
   }));
-  // The scale and the instruments' layout first: they change the most of the screen.
+  // The scale, flight instruments and safe area first: they affect the view most.
   const interfaceSections: PanelSection[] = [
-    ...interfaceParameterPanels.slice(0, 2),
+    ...interfaceParameterPanels.slice(0, 3),
     { id: "toolbar", title: settings.getSectionTitle("interface", "toolbar"), element: toolbarParameters.element },
-    ...interfaceParameterPanels.slice(2),
+    ...interfaceParameterPanels.slice(3),
   ];
   // The Location tab's lookup, airport choice and saved form, owned by the flight;
   // the lookup's `search.*` limits sit under the form, as on the globe.
@@ -4418,7 +4474,7 @@ async function createFlightSimSession(
     stopWatching.push(() => { if (agentRoot.__fossEarthAgentHost === agentHost) delete agentRoot.__fossEarthAgentHost; });
   }
   const agentShare = createAgentShare({
-    app: { window, agent: agentHost, build: __SOURCE_VERSION__, appName: "0SFS" },
+    app: { window, agent: agentHost, build: __SOURCE_VERSION__, appName: "0SFS", allowPairedLan: true },
     load: () => import("foss-earth/share/agent-feature"),
   });
   stopWatching.push(() => agentShare.dispose());
@@ -5173,7 +5229,9 @@ async function createFlightSimSession(
         terrainBlockedSinceMs = tickNowMs;
         flightLog.warn("terrain", terrainBlockedReason === "coarse"
           ? "Holding: World detail is below the flight requirement"
-          : "Holding: no terrain height under the aircraft", {
+          : terrainBlockedReason === "relocation"
+            ? "Holding: aircraft is inside terrain; waiting for placement choice"
+            : "Holding: no terrain height under the aircraft", {
           latDeg: Number(displayState.latDeg.toFixed(5)),
           lonDeg: Number(displayState.lonDeg.toFixed(5)),
           mapMode: runtime.status.mode,
@@ -5572,7 +5630,7 @@ async function createFlightSimSession(
   try {
     mountFlightWorld();
     startArrivalCamera(regionPreparation.target() ?? startupPreview);
-    const terrain = await terrainReady;
+    let terrain = await terrainReady;
     await waitForArrival(startupAbort.signal, terrain.overridden);
     if (session.switching) {
       await new Promise<void>((resolve, reject) => {
@@ -5604,10 +5662,22 @@ async function createFlightSimSession(
         });
       }
     }
+    if (!state && !session.resume && !resumeFlight && !terrain.overridden && startupAboveGround !== undefined) {
+      // The camera approach may have loaded a better elevation. Use it for the
+      // single initial placement, before arming the controller or ticking physics.
+      const ground = runtime.surface.sample(spawn.latDeg, spawn.lonDeg)?.heightMeters;
+      if (ground != null && Number.isFinite(ground)) {
+        const heightAboveGround = Math.max(startupAboveGround, groundClearanceMeters);
+        terrain = { ...terrain, groundHeightMeters: ground, altitudeMeters: ground + heightAboveGround };
+      }
+    }
     if (!state && terrain) state = placeAircraftAtLocation({
       ...spawn, ...startAttitude, altMeters: engineTest ? terrain.groundHeightMeters ?? terrain.altitudeMeters : terrain.altitudeMeters,
     }, terrain.groundHeightMeters);
     if (!state) throw new Error("Missing initial engine or flight state.");
+    // The first physics tick can precede the first displayed frame. Start
+    // the sensor host on the same terrain sample that placed the aircraft.
+    latestTerrainMeters = terrain.groundHeightMeters ?? null;
     if (session.resume) windDriver.reapply();
     followControlLaw();
     // RunIC/saved restoration may restore the native scheduler flag. The

@@ -137,6 +137,52 @@ describe("flight region placement preparation", () => {
     fixture.preparation.dispose();
   });
 
+  it("starts at minimum coverage and known clearance while final detail keeps loading", async () => {
+    const fixture = setup(progress());
+    const pending = fixture.preparation.prepare(fixture.runtime, { ...state, altMeters: 1524 }, new AbortController().signal, {
+      aboveGroundMeters: 0, aircraftAltitudeMeters: 1524,
+    });
+
+    // The first ground sample places a fresh start at its gear clearance and moves its demand.
+    fixture.leases[0].emit(progress({ groundHeightMeters: 100 }));
+    expect(fixture.preparation.target()?.altMeters).toBeCloseTo(101.17);
+
+    // Final detail may take longer; minimum coverage plus ground still gives a safe start.
+    fixture.leases[0].emit(progress({
+      minimumReady: true, finalReady: false, groundHeightMeters: 100,
+    }));
+    await expect(pending).resolves.toEqual({ altitudeMeters: 101.17, groundHeightMeters: 100, overridden: false });
+    expect(fixture.loading.setPhase).toHaveBeenLastCalledWith("terrain", expect.objectContaining({
+      state: "ready", detail: "Basic map coverage is ready; higher map detail continues loading.",
+    }));
+    expect(fixture.leases[0].release).not.toHaveBeenCalled();
+
+    // The same lease reports when finer detail eventually arrives after startup.
+    const updates = fixture.onProgress.mock.calls.length;
+    fixture.leases[0].emit(progress({ minimumReady: true, finalReady: true, groundHeightMeters: 100 }));
+    expect(fixture.onProgress).toHaveBeenCalledTimes(updates + 1);
+    fixture.preparation.dispose();
+  });
+
+  it("starts at minimum coverage when final detail is unavailable and known ground preserves clearance", async () => {
+    const fixture = setup(progress());
+    const pending = fixture.preparation.prepare(fixture.runtime, { ...state, altMeters: 1524 }, new AbortController().signal, {
+      aboveGroundMeters: 0, aircraftAltitudeMeters: 1524,
+    });
+
+    fixture.leases[0].emit(progress({ groundHeightMeters: 100 }));
+    fixture.leases[0].emit(progress({
+      state: "unavailable", minimumReady: true, finalReady: false,
+      reason: "Fine map detail is unavailable.", groundHeightMeters: 100,
+    }));
+    await expect(pending).resolves.toEqual({ altitudeMeters: 101.17, groundHeightMeters: 100, overridden: false });
+    expect(fixture.loading.setPhase).toHaveBeenLastCalledWith("terrain", expect.objectContaining({
+      state: "ready", detail: "Basic map coverage is ready; finer map detail is unavailable.",
+    }));
+    expect(fixture.leases[0].release).not.toHaveBeenCalled();
+    fixture.preparation.dispose();
+  });
+
   it("offers the aircraft's own altitude only once it exists while a fresh AGL destination has no ground height", async () => {
     const fixture = setup(progress({ finalReady: true, minimumReady: true }));
     const pending = fixture.preparation.prepare(fixture.runtime, state, new AbortController().signal, { aboveGroundMeters: 20 });
@@ -197,6 +243,38 @@ describe("flight region placement preparation", () => {
     fixture.leases[0].emit(progress({ finalReady: true, minimumReady: true, groundHeightMeters: 100 }));
     await expect(pending).resolves.toEqual({ altitudeMeters: 50.25, groundHeightMeters: 100, overridden: false });
     expect(promptSignal!.aborted).toBe(true);
+    fixture.preparation.dispose();
+  });
+
+  it("refines the center ground column before resolving a spawn or AGL teleport and clears it in flight", async () => {
+    const fixture = setup(progress());
+    const pending = fixture.preparation.prepare(fixture.runtime, { ...state, altMeters: 1524 }, new AbortController().signal, {
+      aboveGroundMeters: 50, aircraftAltitudeMeters: 1524,
+    });
+    expect(fixture.leases[0].options.region.ground).toEqual({ googleErrorMeters: 1, rasterZoom: 16 });
+
+    // A coarse tile arrives first; the airborne sphere is empty (minimumReady: true)
+    // but groundReady is still false so preparation must not resolve underground.
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    fixture.leases[0].emit(progress({ minimumReady: true, finalReady: true, groundHeightMeters: 210, groundReady: false }));
+    expect(fixture.preparation.target()?.altMeters).toBeCloseTo(260);
+    fixture.leases[0].emit(progress({ minimumReady: true, finalReady: true, groundHeightMeters: 210, groundReady: false }));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(fixture.loading.setPhase).toHaveBeenLastCalledWith("terrain", expect.objectContaining({
+      state: "loading", detail: "Refining ground height under the aircraft",
+    }));
+
+    // Once the fine surface directly beneath the destination loads at 380.62 m, altitude moves up and resolves.
+    fixture.leases[0].emit(progress({ minimumReady: true, finalReady: false, groundHeightMeters: 380.62, groundReady: true }));
+    expect(fixture.preparation.target()?.altMeters).toBeCloseTo(430.62);
+    fixture.leases[0].emit(progress({ minimumReady: true, finalReady: false, groundHeightMeters: 380.62, groundReady: true }));
+    await expect(pending).resolves.toEqual({ altitudeMeters: 430.62, groundHeightMeters: 380.62, overridden: false });
+
+    // In-flight updates no longer attach the preparation-only ground column demand.
+    fixture.preparation.update({ ...state, altMeters: 430.62 }, 0.5, true);
+    expect(fixture.leases[0].update.mock.calls.at(-1)![0].ground).toBeUndefined();
     fixture.preparation.dispose();
   });
 });

@@ -115,6 +115,17 @@ export function createLoadingCamera(options: {
     if (disposed) return;
     disposed = true;
     releaseHold();
+    const replacement = scene.activeCamera === presentation ? target : scene.activeCamera ?? target;
+    // FOSS Earth renders the main scene and HUD through activeCameras. The
+    // renderer's camera-change listeners use its first entry synchronously.
+    // Repair that primary entry before changing activeCamera so they never
+    // migrate their post-processes to the temporary camera being disposed.
+    const activeCameras = scene.activeCameras;
+    if (activeCameras) {
+      for (let index = 0; index < activeCameras.length; index++) {
+        if (activeCameras[index] === presentation) activeCameras[index] = replacement;
+      }
+    }
     if (scene.activeCamera === presentation) selectCamera(target);
     presentation.dispose();
   };

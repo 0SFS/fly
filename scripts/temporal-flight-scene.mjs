@@ -9,7 +9,7 @@ import {
 } from "@babylonjs/core";
 import { bootstrapBrowserRenderer, createBabylonRendererLifecycle } from "@foss-earth/renderer/babylon";
 import { RENDERER_PARAMETERS } from "@foss-earth/renderer/settings";
-import { createSettingsRegistry } from "@g-ai/3d-ui/settings";
+import { createSettingsRegistry } from "@g-ai/tabs-ui/settings";
 import { aircraftMask, checkVelocity, capturePose } from "./temporal-oracle.mjs";
 import { createComparison } from "./temporal-comparison.mjs";
 

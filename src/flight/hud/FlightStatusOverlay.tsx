@@ -28,7 +28,7 @@ export function FlightStatusOverlay({ state, onResume }: FlightStatusOverlayProp
   if (state.kind === "waiting") {
     return (
       <div className="flight-status-overlay" data-kind="waiting" role="status">
-        <div className="flight-status-overlay__card">
+        <div className="flight-status-overlay__card" data-camera-occluder>
           <Loader size={20} aria-hidden="true" />
           <div>
             <strong>{state.message}</strong>
@@ -46,7 +46,7 @@ export function FlightStatusOverlay({ state, onResume }: FlightStatusOverlayProp
 
   return (
     <div className="flight-status-overlay" data-kind="fault" role="alert">
-      <div className="flight-status-overlay__card">
+      <div className="flight-status-overlay__card" data-camera-occluder>
         <AlertTriangle size={20} aria-hidden="true" />
         <div>
           <strong>Simulation paused</strong>

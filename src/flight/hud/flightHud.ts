@@ -206,7 +206,7 @@ function setAttr(element: Element, name: string, value: string): void {
 export function createFlightHud(root: HTMLElement, options: FlightHudOptions): FlightHudHandle {
   root.innerHTML = `
     <div class="flight-hud" aria-label="Flight instruments">
-      <div class="flight-hud__attitude-cluster" aria-label="Attitude and adjacent levers">
+      <div class="flight-hud__attitude-cluster" aria-label="Attitude and adjacent levers" data-camera-occluder>
         <div class="flight-hud__auto-trims" role="group" aria-label="Trim assists">
           <button class="flight-hud__auto-trim flight-hud__auto-trim--roll" data-control="auto-roll-trim" type="button" aria-pressed="false"><span>TRIM</span><span>AUTO</span></button>
           <button class="flight-hud__auto-trim flight-hud__auto-trim--pitch" data-control="auto-pitch-trim" type="button" aria-pressed="false"><span>AUTO</span><span>TRIM</span></button>
@@ -238,7 +238,7 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
           </span>
         </div>
       </div>
-      <div class="flight-hud__tapes">
+      <div class="flight-hud__tapes" data-camera-occluder>
         <div class="flight-hud__tape" data-reading="ias">
           <div class="flight-hud__tape-header">
             <span class="flight-hud__label">IAS</span>
@@ -265,7 +265,7 @@ export function createFlightHud(root: HTMLElement, options: FlightHudOptions): F
         <button class="flight-hud__gear" data-control="gear" type="button" aria-pressed="true">G</button>
         <button class="flight-hud__ap" data-control="autopilot" type="button" aria-pressed="false">AP</button>
       </div>
-      <div class="flight-hud__yaw-throttle" aria-label="Yaw and throttle">
+      <div class="flight-hud__yaw-throttle" aria-label="Yaw and throttle" data-camera-occluder>
         <div class="flight-hud__armament" data-slot="armament" hidden></div>
         <div class="flight-hud__eval" data-slot="eval"></div>
         <div class="flight-hud__yaw">

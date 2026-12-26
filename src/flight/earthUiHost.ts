@@ -2,7 +2,7 @@ import {
   appendHostSections, checkChoice, createChoiceGroup, createChoiceNote,
   createDial, createHelpTooltip, createIconButton, createParameterControl, createParameterSection, createSectionsElement, createTrack, wrapTurn,
 } from "@g-ai/ui";
-import { createBrowserClipboard } from "@g-ai/3d-ui/browser";
+import { createBrowserClipboard } from "@g-ai/tabs-ui/browser";
 import type { RendererPanelUiPort } from "@foss-earth/renderer/panel";
 import type { SettingsRegistry, SettingsStorage } from "foss-earth/settings";
 

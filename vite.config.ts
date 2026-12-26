@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import path from 'node:path'
 import { defaultClientConditions, defaultServerConditions, type Plugin } from 'vite'
 import { agentBridge, babylonBarrels, babylonShaderChunks, builtFrom, crossOriginIsolation, deployedIsolation, headsetEmulator, localSource, networkHttps, shareRelay } from 'foss-earth/vite'
-import { appFiles, bootTerminal, browserRecovery, testPlans } from '@g-ai/3d-ui/vite'
+import { appFiles, bootTerminal, browserRecovery, testPlans } from '@g-ai/tabs-ui/vite'
 import { findLanAddress } from './scripts/dev-lan.mjs'
 import { linkPackPublicFiles } from './scripts/link-packs.mjs'
 import { pageHtmlFor } from './scripts/pages-html.mjs'
@@ -69,6 +69,35 @@ function serveDevQuadMods(): Plugin {
           : 'application/octet-stream'
         res.setHeader('content-type', type)
         res.end(readFileSync(file))
+      })
+    },
+  }
+}
+
+/** Keep a live flight untouched when source files change; the game polls this endpoint to show an explicit reload notice. */
+function deferredSimulatorUpdates(): Plugin {
+  let generation = 0
+  let serverRevision = ''
+  return {
+    name: 'osfs-deferred-simulator-updates',
+    apply: 'serve',
+    configureServer(server) {
+      serverRevision = `${process.pid}-${Date.now()}`
+      const recordChange = (file: string) => {
+        const relative = path.relative(server.config.root, file)
+        if (!relative || relative.startsWith('..') || relative.startsWith('node_modules/') || relative.startsWith('build/')) return
+        generation += 1
+      }
+      server.watcher.on('add', recordChange)
+      server.watcher.on('change', recordChange)
+      server.watcher.on('unlink', recordChange)
+      server.middlewares.use((req, res, next) => {
+        const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+        if (!pathname.endsWith('/__osfs_dev_updates')) { next(); return }
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify({ generation, serverRevision }))
       })
     },
   }
@@ -221,8 +250,13 @@ function linkedPackageTests(): string[] {
 export default defineConfig({
   base,
   server: {
+    // Generated profiles and test builds do not affect the running flight.
+    watch: { ignored: [path.resolve(import.meta.dirname, 'build') + '/**'] },
     port: 7470,
     strictPort: true,
+    // A Vite full reload destroys the JSBSim session. Flight code changes stay
+    // pending until the user chooses Reload simulator in the in-game notice.
+    hmr: false,
     fs: { allow: ['.', '..', '../../foss-earth', '../../g-ai', '../../Felipegalind0/gamepad-tools'] },
     // `scripts/dev-lan.mjs` supplies these so a phone gets a secure context on
     // the LAN; `crypto.randomUUID` and the wake lock need one. Plain `npm run
@@ -233,7 +267,7 @@ export default defineConfig({
   },
   preview: { port: 7470, strictPort: true, allowedHosts: ['.trycloudflare.com'] },
   resolve: {
-    dedupe: ['@babylonjs/core', '@babylonjs/loaders', '3d-tiles-renderer', '@g-ai/3d-ui', '@g-ai/ui', 'react', 'react-dom'],
+    dedupe: ['@babylonjs/core', '@babylonjs/loaders', '3d-tiles-renderer', '@g-ai/tabs-ui', '@g-ai/ui', 'react', 'react-dom'],
     // FOSS Earth is linked from its checkout beside this organization's and used from
     // source, as its own app uses its libraries: "source" selects their TypeScript
     // entry points, and localSource() watches them and shares Earth's node_modules.
@@ -306,6 +340,7 @@ export default defineConfig({
     browserRecovery({ appId: '0sfs' }),
     oneUrlPerSourceFile(),
     serveDevQuadMods(),
+    deferredSimulatorUpdates(),
     localSource(),
     localSource({ root: import.meta.dirname }),
     { name: 'osfs-link-packs', config: () => { linkPackPublicFiles(import.meta.dirname) } },

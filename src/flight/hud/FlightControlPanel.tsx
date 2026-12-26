@@ -205,6 +205,8 @@ export interface FlightWeatherState {
 
 export interface FlightControlPanelSnapshot {
   flightState: FlightState;
+  /** Latest sampled ground height under the aircraft, or null/omitted when unavailable. */
+  groundHeightMeters?: number | null;
   /** Latest 12.5 Hz flight-air sample used by condensation when manual T/P is off. */
   condensationAir?: { temperatureKelvin: number; pressurePascal: number; mach: number; angleOfAttackRadians: number };
   fps: number;
@@ -712,7 +714,7 @@ function AircraftPanel({
             choices={[{ id: "first", label: "Cockpit" }, { id: "third", label: "Chase" }]}
             help="Cockpit shows the view from the pilot's seat. Chase follows the aircraft from outside." />
           {/* FOSS Earth's Glide, which its own Controls → Camera holds: the chase camera's zoom and the phone's swipes glide with it. */}
-          <RegistryControls settings={settings} ids={["camera.inertiaDecay"]} />
+          <RegistryControls settings={settings} ids={["camera.centering", "camera.inertiaDecay"]} />
         </ParameterSection>
         {/* "[Ⅱ] W/S Pitch  A/D Roll  Q/E Rudder  ⇧/⌃ Throttle": the keymap wraps as a paragraph. */}
         <div className="flight-panel__row">
@@ -929,12 +931,12 @@ function DebugPanel({ snapshot, settings, onCollisionDebugChange, onWheelSpinMod
           Green lift · red drag · purple side · amber thrust · blue weight · white total · yellow net{" "}
           <HelpTip label="Explain the force arrows">
             <p>
-              Native forces at their observed application points: green lift, red drag, purple side force,
-              amber propulsion, blue weight, white applied total and yellow net including gravity.
-              Labels show actual kN even when arrow lengths are capped. Arrows point in the force direction;
-              an upward thrust arrow shows the force on the aircraft, opposite the exhaust.
-              Aerodynamic coefficients and individual parts are not inferred.
+              Green shows lift, red drag, purple side force, amber propulsion, blue weight,
+              white the applied total and yellow the net force including gravity.
+              An upward thrust arrow shows the force on the aircraft, opposite the exhaust.
             </p>
+            <p>Arrow size and Force label size work independently while paused. The numbers show
+              measured forces and moments even when the drawing reaches a limit.</p>
           </HelpTip>
         </p>
       </ParameterSection>
@@ -1113,7 +1115,13 @@ export function FlightControlPanel(props: FlightControlPanelProps) {
         testFeedbackTab={props.testFeedbackTab}
         onBugReportShow={props.onBugReportShow}
         onTabVisibility={props.onTabVisibility}
-        getViewState={() => props.snapshot.flightState}
+        getViewState={() => {
+          const state = props.snapshot.flightState;
+          const ground = props.snapshot.groundHeightMeters;
+          return ground != null && Number.isFinite(ground)
+            ? { ...state, altitudeAboveGroundMeters: state.altMeters - ground }
+            : state;
+        }}
         setViewState={props.onLocationApply}
         onDeviceLocation={props.onDeviceLocation}
         locationSearchProvider={props.location?.searchProvider}

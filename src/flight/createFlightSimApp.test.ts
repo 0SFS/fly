@@ -232,8 +232,8 @@ vi.mock("@0sfs/sound/jsbsimAudioAdapter", async importOriginal => {
 });
 vi.mock("@0sfs/aircraft/createAircraftModel", () => ({ createAircraftModel: vi.fn(() => mocks.aircraftModel) }));
 vi.mock("@0sfs/aircraft/createAircraftLights", () => ({ createAircraftLights: vi.fn(() => ({ refresh: vi.fn(), dispose: vi.fn() })) }));
-vi.mock("@g-ai/3d-ui/browser", async importOriginal => {
-  const actual = await importOriginal<typeof import("@g-ai/3d-ui/browser")>();
+vi.mock("@g-ai/tabs-ui/browser", async importOriginal => {
+  const actual = await importOriginal<typeof import("@g-ai/tabs-ui/browser")>();
   return { ...actual, createTestFeedbackPanel: vi.fn(actual.createTestFeedbackPanel) };
 });
 vi.mock("@0sfs/ground-contact/contactDiagnostics", async importOriginal => {
@@ -275,7 +275,10 @@ vi.mock("./hud/flightHud", async importOriginal => {
     mocks.useRealFlightHud ? actual.createFlightHud(root, options) : mocks.flightHud };
 });
 // The scene's cameras here are stand-ins, with no view to draw the attitude indicator from.
-vi.mock("./hud/cameraAttitudeView", () => ({ cameraAttitudeView: vi.fn(() => null) }));
+vi.mock("./hud/cameraAttitudeView", async importOriginal => ({
+  ...await importOriginal<typeof import("./hud/cameraAttitudeView")>(),
+  cameraAttitudeView: vi.fn(() => null),
+}));
 vi.mock("./jsbsim/resetFlightLocation", () => ({ resetFlightLocation: mocks.resetLocation }));
 // The mocked simulator cannot be captured or reinitialised; these two stand in for it.
 vi.mock("./jsbsim/savedFlight", async importOriginal => {
@@ -303,7 +306,7 @@ vi.mock("./hud/createFlightControlPanel", async importOriginal => {
 import type { FrameProfileSession } from "foss-earth/perf";
 import { getAppSettings, resetAppSettings, SETTINGS_STORAGE_KEY } from "foss-earth/settings";
 import { issueReporterFromBuild, startAppDiagnostics } from "foss-earth/diagnostics";
-import { createTestFeedbackPanel } from "@g-ai/3d-ui/browser";
+import { createTestFeedbackPanel } from "@g-ai/tabs-ui/browser";
 import { readContactDiagnostics } from "@0sfs/ground-contact/contactDiagnostics";
 import { flightLog } from "@0sfs/logging/flightLog";
 import { cameraAttitudeView } from "./hud/cameraAttitudeView";
@@ -684,8 +687,11 @@ it("keeps autopilot configuration on the Autopilot tab, and shared preferences a
     expect(root.querySelector('[data-preset="osfs-low-and-slow"]')).not.toBeNull();
     expect(root.querySelector('[data-preset="sharpest"]')).not.toBeNull();
     await openTab(root, "Interface");
-    expect(sectionTitles()).toEqual(["scale", "hud", "toolbar", "position", "log"].map(section => getAppSettings().getSectionTitle("interface", section)));
+    expect(sectionTitles()).toEqual(["scale", "hud", "safe-area", "toolbar", "position", "log"].map(section => getAppSettings().getSectionTitle("interface", section)));
     expect(root.querySelector('[data-parameter="osfs.hud.layout"]')).not.toBeNull();
+    expect(root.querySelector('[data-parameter="camera.safeAreaIndicator.fade"]')).not.toBeNull();
+    expect(root.querySelector('[data-parameter="camera.safeAreaIndicator.fadeOut"]')).not.toBeNull();
+    expect(root.querySelector('[data-parameter="camera.safeAreaIndicator.hold"]')).not.toBeNull();
     // The UI scale zooms the layers over the view, live.
     expect(root.querySelector('[data-parameter="osfs.ui.scale"]')).not.toBeNull();
     const flightApp = root.querySelector<HTMLElement>(".flight-app")!;
@@ -1125,7 +1131,8 @@ async function mountAircraftSelection(initial: [string, string][] = []) {
   });
   const reload = vi.fn();
   const browserWindow = window;
-  const location = { href: browserWindow.location.href, search: browserWindow.location.search, reload };
+  const { href, pathname, search } = browserWindow.location;
+  const location = { href, pathname, search, reload };
   vi.stubGlobal("window", new Proxy(browserWindow, {
     get(target, property) {
       return property === "location" ? location : Reflect.get(target, property, target);
@@ -2069,6 +2076,8 @@ it("keeps native force observation opt-in and wires live Debug settings to the a
     expect(createForcesDebugOverlay).not.toHaveBeenCalled();
     await openPanelTab(t.root, "Debug");
     expect(t.root.querySelector('[data-settings-section="debug/forces"]')).not.toBeNull();
+    expect(t.root.querySelector('[data-parameter="osfs.forces.arrowScale"]')).not.toBeNull();
+    expect(t.root.querySelector('[data-parameter="osfs.forces.labelScale"]')).not.toBeNull();
     await act(async () => { getAppSettings().set("osfs.forces.enabled", true); });
     expect(createForcesDebugOverlay).toHaveBeenCalledOnce();
     expect(vi.mocked(createForcesDebugOverlay).mock.calls[0][1]).toBe(mocks.aircraft.root);
@@ -2078,6 +2087,12 @@ it("keeps native force observation opt-in and wires live Debug settings to the a
       .toEqual(expect.arrayContaining(["lift-fan", "roll-post-right", "roll-post-left"]));
     await act(async () => { getAppSettings().set("osfs.forces.newtonsPerMeter", 12_000); });
     expect(mocks.forcesOverlay.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, newtonsPerMeter: 12_000 }));
+    await act(async () => {
+      getAppSettings().set("osfs.forces.arrowScale", 0.6);
+      getAppSettings().set("osfs.forces.labelScale", 0.4);
+    });
+    expect(mocks.forcesOverlay.setSettings).toHaveBeenLastCalledWith(expect.objectContaining({ arrowScale: 0.6, labelScale: 0.4 }));
+    expect(createForcesDebugOverlay).toHaveBeenCalledOnce();
     const tick = mocks.runtime.setSimTick.mock.calls.at(-1)?.[0] as (dt: number) => void;
     tick(1 / 60);
     expect(mocks.forcesOverlay.update).toHaveBeenLastCalledWith(true);
@@ -2176,14 +2191,19 @@ it("asks before explicit relocation and changes nothing when the pilot says No",
     const beforePlacement = mocks.resetLocation.mock.calls.length;
     const beforeOrigin = mocks.applyOrigin.mock.calls.length;
     const beforeRegions = mocks.runtime.prepareTerrainRegion.mock.calls.length;
-    await act(async () => mocks.controlPanelOptions!.onLocationApply({ latDeg: 10, lonDeg: 20, altMeters: 50 }));
+    // Placement resolves only after the pilot answers the prompt.
+    const requestMove = () => mocks.controlPanelOptions!.onLocationApply({ latDeg: 10, lonDeg: 20, altMeters: 50 });
+    let placement: ReturnType<typeof requestMove>;
+    await act(async () => { placement = requestMove(); });
     expect(document.querySelector('.flight-placement-dialog')!.textContent).toContain("selected destination");
     expect(mocks.applyOrigin).toHaveBeenCalledTimes(beforeOrigin);
     await act(async () => confirmTeleport(false));
+    expect(await placement!).toBe(false);
     expect(mocks.resetLocation).toHaveBeenCalledTimes(beforePlacement);
     expect(mocks.runtime.prepareTerrainRegion).toHaveBeenCalledTimes(beforeRegions);
-    await act(async () => mocks.controlPanelOptions!.onLocationApply({ latDeg: 10, lonDeg: 20, altMeters: 50 }));
+    await act(async () => { placement = requestMove(); });
     await act(async () => confirmTeleport());
+    expect(await placement!).toBe(true);
     expect(mocks.runtime.prepareTerrainRegion).toHaveBeenLastCalledWith(expect.objectContaining({
       region: expect.objectContaining({ center: { latDeg: 10, lonDeg: 20, altitudeMeters: 50 } }),
     }));
@@ -2191,10 +2211,47 @@ it("asks before explicit relocation and changes nothing when the pilot says No",
   } finally { await act(async () => t.app.destroy()); }
 });
 
+it("teleports AGL destinations (0-100 m AGL) above the destination ground rather than underground", async () => {
+  const t = await mountAircraftSelection();
+  try {
+    // 0 m AGL must confirm in AGL and place the aircraft at ground + stance clearance (never 0 m ASL).
+    let zeroAgl!: Promise<boolean>;
+    await act(async () => { zeroAgl = mocks.controlPanelOptions!.onLocationApply({ latDeg: 44.97, lonDeg: -93.27, altitudeAboveGroundMeters: 0 }); });
+    expect(document.querySelector(".flight-placement-dialog")!.textContent).toContain("0.0 m AGL");
+    await act(async () => confirmTeleport());
+    expect(await zeroAgl).toBe(true);
+    const zeroCall = mocks.resetLocation.mock.calls.at(-1)!;
+    expect(zeroCall[1].altMeters).toBeGreaterThan(251);
+    expect(zeroCall[2]).toBe(250);
+
+    // 100 m AGL must place the aircraft at ground + 100 m (350 m), and adopt any finer surface sample loaded by arrival.
+    const originalSample = mocks.runtime.surface.sample.getMockImplementation();
+    mocks.runtime.surface.sample.mockImplementation(() => ({
+      point: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 1 }, distanceMeters: 0,
+      heightMeters: 380.62, meshId: "m", revision: 2, quality: 16,
+    }));
+    try {
+      let hundredAgl!: Promise<boolean>;
+      await act(async () => { hundredAgl = mocks.controlPanelOptions!.onLocationApply({ latDeg: 44.97, lonDeg: -93.27, altitudeAboveGroundMeters: 100 }); });
+      expect(document.querySelector(".flight-placement-dialog")!.textContent).toContain("100.0 m AGL");
+      await act(async () => confirmTeleport());
+      expect(await hundredAgl).toBe(true);
+      const hundredCall = mocks.resetLocation.mock.calls.at(-1)!;
+      expect(hundredCall[1].altMeters).toBeCloseTo(480.62, 2);
+      expect(hundredCall[2]).toBeCloseTo(380.62, 2);
+    } finally {
+      if (originalSample) mocks.runtime.surface.sample.mockImplementation(originalSample);
+      else mocks.runtime.surface.sample.mockReset();
+    }
+  } finally { await act(async () => t.app.destroy()); }
+});
+
 it("keeps a terrain proposal's question until its own card answers it, then only a status until the aircraft is clear", async () => {
   const t = await mountAircraftSelection();
   const proposal = { id: 7, reason: "surface regained above the aircraft" as const, currentAltitudeMeters: 240,
     altitudeMeters: 251.17, groundHeightMeters: 250, deltaMeters: 11.17 };
+  const originalAltitude = mocks.state.altMeters;
+  mocks.state.altMeters = proposal.currentAltitudeMeters;
   mocks.terrainContact.getRelocationProposal.mockImplementation(() => proposal);
   try {
     const tick = mocks.runtime.setSimTick.mock.calls.at(-1)![0] as (dt: number) => void;
@@ -2203,10 +2260,14 @@ it("keeps a terrain proposal's question until its own card answers it, then only
     const [resume, teleport] = card.querySelectorAll<HTMLButtonElement>("button");
     expect(card.hidden).toBe(false);
     expect(card.classList.contains("flight-terrain-overlap--compact")).toBe(false);
-    expect(card.textContent).toContain("11.2 m");
+    // Level stance plus recovery margin requires 1.33 + 0.17 m, more
+    // than the terrain proposal's original 1.17 m clearance.
+    expect(card.textContent).toContain("Move up 11.5 m");
     // No to the proposed move keeps the position and the question.
     await act(async () => teleport.click());
-    expect(document.querySelector(".flight-placement-dialog")!.textContent).toContain("251.2 m");
+    const message = document.querySelector(".flight-placement-dialog")!.textContent;
+    expect(message).toContain("251.5 m");
+    expect(message).toContain("Move up 11.5 m");
     await act(async () => confirmTeleport(false));
     await act(async () => tick(1 / 60));
     expect(mocks.terrainContact.acceptRelocation).not.toHaveBeenCalled();
@@ -2224,6 +2285,7 @@ it("keeps a terrain proposal's question until its own card answers it, then only
     await act(async () => tick(1 / 60));
     expect(card.hidden).toBe(true);
   } finally {
+    mocks.state.altMeters = originalAltitude;
     mocks.terrainContact.getRelocationProposal.mockImplementation(() => null);
     mocks.terrainContact.isTerrainIgnored.mockImplementation(() => false);
     await act(async () => t.app.destroy());
@@ -2249,7 +2311,7 @@ it("shows a terrain question holding physics as paused, and play answers Stay he
     const card = document.querySelector<HTMLElement>(".flight-terrain-overlap")!;
     expect(card.hidden).toBe(false);
     expect(card.querySelector("h2")!.textContent).toBe("Inside terrain");
-    expect(card.querySelector("p")!.textContent).toBe("Ground is 90 cm above you.");
+    expect(card.querySelector("p")!.textContent).toBe("Move up 1.1 m to clear the ground.");
     // The card is the only notice: nothing else covers the aircraft.
     expect(document.querySelector(".flight-status-overlay")).toBeNull();
     const play = t.root.querySelector<HTMLButtonElement>('[aria-label="Resume simulation"]');
@@ -2447,7 +2509,7 @@ it("rechecks region demand on ground-source changes without relocating the aircr
   expect(mocks.runtime.statusListeners.size).toBe(0);
 });
 
-it("keeps physics held through basic coverage and only starts once aircraft-local final detail is ready", async () => {
+it("keeps physics held even after final area coverage while the ground under the aircraft is still refining", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
   Object.defineProperty(navigator, "getGamepads", { configurable: true, value: () => [] });
@@ -2457,12 +2519,14 @@ it("keeps physics held through basic coverage and only starts once aircraft-loca
   let app: Awaited<typeof starting> | undefined;
   try {
     await vi.waitFor(() => expect(mocks.regionLeases.length).toBe(1));
-    await act(async () => mocks.regionLeases[0].emit({ state: "minimum", minimumReady: true, finalReady: false }));
+    await act(async () => mocks.regionLeases[0].emit({ state: "minimum", minimumReady: true, finalReady: false, groundReady: false }));
     expect(mocks.runtime.setSimRunning).not.toHaveBeenCalledWith(true);
-    expect(document.querySelector(".flight-loading-status")!.textContent).toContain("Refining the map around your aircraft");
+    expect(document.querySelector(".flight-loading-status")!.textContent).toContain("Refining ground height under the aircraft");
     expect(root.hasAttribute("inert")).toBe(false);
+    await act(async () => mocks.regionLeases[0].emit({ state: "ready", finalReady: true, groundReady: false }));
+    expect(mocks.runtime.setSimRunning).not.toHaveBeenCalledWith(true);
     await act(async () => {
-      mocks.regionLeases[0].emit({ state: "ready", minimumReady: true, finalReady: true });
+      mocks.regionLeases[0].emit({ groundReady: true });
       app = await starting;
     });
     expect(mocks.runtime.setSimRunning).toHaveBeenLastCalledWith(true);
@@ -3324,8 +3388,8 @@ describe("G-forces", () => {
 });
 
 it("offers feedback only while the current URL requests it, including same-document navigation", async () => {
-  const { createTestLink } = await import("@g-ai/3d-ui/diagnostics");
-  const { SAVED_WORKSPACE_STORAGE_KEY } = await import("@g-ai/3d-ui/browser");
+  const { createTestLink } = await import("@g-ai/tabs-ui/diagnostics");
+  const { SAVED_WORKSPACE_STORAGE_KEY } = await import("@g-ai/tabs-ui/browser");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState(null, "", "/fly/");
   const storage = new Map([[SAVED_WORKSPACE_STORAGE_KEY, JSON.stringify({

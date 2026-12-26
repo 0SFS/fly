@@ -1,4 +1,4 @@
-import { createSettingsRegistry } from "@g-ai/3d-ui/settings";
+import { createSettingsRegistry } from "@g-ai/tabs-ui/settings";
 import { WEATHER_PARAMETERS, WEATHER_SETTING_IDS } from "@foss-earth/weather/settings";
 import { describe, expect, it, vi } from "vitest";
 import { IN_CLOUD_VISIBILITY_METERS, manualWeatherSnapshot, type WeatherSnapshot } from "@foss-earth/weather";

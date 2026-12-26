@@ -1,18 +1,13 @@
-# Agent instructions
+# 0SFS flight app
 
-This repository is the 0SFS flight app. It composes the sibling aircraft, engine, and feature repositories and serves `/fly/` and `/rc/`.
+Follow the [0SFS agent instructions](../.github/AGENTS.md)
+([GitHub](https://github.com/0SFS/.github/blob/main/AGENTS.md)).
 
-Follow the shared rules for every 0SFS repository in
-[0SFS/.github/AGENTS.md](https://github.com/0SFS/.github/blob/main/AGENTS.md)
-(in a local checkout of the organization: `../.github/AGENTS.md`).
+This app composes the aircraft, engines and features in sibling repositories.
+It serves the simulator at `/fly/` and the phone controller at `/rc/`.
 
-To serve the app to a phone, run `npm run dev`. It prints a network URL and QR code and serves HTTPS with a self-signed certificate, and the phone accepts the warning once. A plain `http://` network address is not a secure page and has no WebGPU or shared memory, so a test there says nothing about either. [README.md](README.md) has the details.
-
-For temporary autonomous checks, use `npm run llm-dev` (HTTPS and network
-links remain; no environment key is supplied). Stop every server and child process you start before returning,
-unless the user explicitly asks you to keep it running; leave others' servers
-alone. For user testing, give them the command below to run in their own terminal:
-
-```sh
-cd ~/gh/0sfs/fly && npm run dev
-```
+- For automated flight checks, `npm run llm-dev` serves HTTPS without the map key or QR code.
+- For the pilot's own session, use `cd ~/gh/0sfs/fly && npm run dev`.
+  The phone uses the printed HTTPS address or QR code. See the
+  [phone setup](docs/development.md#testing-on-a-real-phone).
+- A flight test plan named `<name>` opens at `https://localhost:7470/fly/test/<name>`.

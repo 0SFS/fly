@@ -1,12 +1,11 @@
 import "./styles/earth.css";
 import { capturePendingMultiplayerInvitation } from "./flight/multiplayer/invitationHandoff";
-import { createGameLog, trackViewportInsets, type GameLog, type GameLogLine } from "foss-earth/shell";
+import { createGameLog, type GameLog, type GameLogLine } from "foss-earth/shell";
 import { getAppIdentity, showReportOnly, startAppDiagnostics, wantsReportOnly, type AppDiagnostics } from "foss-earth/diagnostics";
 import { getAppSettings } from "foss-earth/settings";
-import { attachBootLog, isBrowserRecoveryPage, markBrowserAppReady, reportBrowserAppFailure, whenIsolationSettled } from "@g-ai/3d-ui/browser";
+import { attachBootLog, isBrowserRecoveryPage, markBrowserAppReady, reportBrowserAppFailure, trackPageViewport, whenIsolationSettled, type PageViewportHandle } from "@g-ai/tabs-ui/browser";
 import { appRouteFrom, canonicalAppLocation, flightHref, FOSS_EARTH_URL, type AppRoute } from "@0sfs/rc/appRoute";
 import { offerFullscreen } from "./fullscreen/fullscreen";
-import { guardSimulatorZoom } from "./fullscreen/guardSimulatorZoom";
 import { createFlightLoadingScreen, type FlightLoadingScreen } from "./loading/createFlightLoadingScreen";
 import type { LoadingDiagnosticsSnapshot } from "./loading/loadingDiagnostics";
 import { installGoogleTilesOutage, requestedGoogleTilesFault } from "./flight/testing/googleTilesOutage";
@@ -114,7 +113,7 @@ function startRecordedLog(): { log: GameLog; diagnostics: AppDiagnostics; end():
   return { log, diagnostics, end() { ended = true; diagnostics.destroy(); } };
 }
 
-function startPage(rootElement: HTMLElement): void {
+function startPage(rootElement: HTMLElement, viewport: PageViewportHandle): void {
   const route = appRouteFrom(new URL(window.location.href));
   if (route === "flight" && wantsReportOnly(window.location.search)) {
     clearBootShell();
@@ -145,9 +144,10 @@ function startPage(rootElement: HTMLElement): void {
   loading?.setPhase("app", { state: "loading", detail: "Downloading application code" });
   if (log) offerFullscreen(log);
 
-  const releaseZoom = route === "flight" || route === "replay" ? guardSimulatorZoom(window) : null;
+  const cameraPinch = route === "flight" || route === "replay";
+  if (cameraPinch) viewport.setCameraPinch(true);
   void bootApp(route, rootElement, loading, log, diagnostics).catch(async (error: unknown) => {
-    releaseZoom?.();
+    if (cameraPinch) viewport.setCameraPinch(false);
     reportBrowserAppFailure(document, "The application could not initialize.");
     console.error("Failed to bootstrap application.", error);
     if (loading) {
@@ -177,10 +177,10 @@ if (!isBrowserRecoveryPage(document)) {
   canonicalizeLocation();
   // Lift the fixed HUD clear of any browser toolbar overlaying the page bottom
   // (Firefox Android's URL bar, Chrome's dynamic toolbar).
-  trackViewportInsets();
+  const viewport = trackPageViewport(window);
   // A first visit may reload once to be isolated (index.html's first script); until it knows, nothing starts.
   void whenIsolationSettled(window).then(() => {
     capturePendingMultiplayerInvitation();
-    startPage(rootElement);
+    startPage(rootElement, viewport);
   });
 }

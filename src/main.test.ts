@@ -9,7 +9,8 @@ const appMocks = vi.hoisted(() => ({
   createFlightSimApp: vi.fn(async () => ({ destroy: vi.fn() })),
   createPhoneControllerApp: vi.fn(async () => ({ destroy: vi.fn() })),
   createReplayApp: vi.fn(async () => ({ destroy: vi.fn() })),
-  guardSimulatorZoom: vi.fn(),
+  setCameraPinch: vi.fn(),
+  trackPageViewport: vi.fn(),
   showReportOnly: vi.fn(),
   markReady: vi.fn(),
   reportFailure: vi.fn(),
@@ -31,11 +32,12 @@ const appMocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("@g-ai/3d-ui/browser", async importOriginal => ({
-  ...await importOriginal<typeof import("@g-ai/3d-ui/browser")>(),
+vi.mock("@g-ai/tabs-ui/browser", async importOriginal => ({
+  ...await importOriginal<typeof import("@g-ai/tabs-ui/browser")>(),
   markBrowserAppReady: appMocks.markReady,
   reportBrowserAppFailure: appMocks.reportFailure,
   isBrowserRecoveryPage: appMocks.isRecoveryPage,
+  trackPageViewport: appMocks.trackPageViewport,
 }));
 
 vi.mock("foss-earth/diagnostics", async importOriginal => ({
@@ -48,7 +50,6 @@ vi.mock("./flight/createFlightSimApp", () => ({
   createFlightSimApp: appMocks.createFlightSimApp,
 }));
 
-vi.mock("./fullscreen/guardSimulatorZoom", () => ({ guardSimulatorZoom: appMocks.guardSimulatorZoom }));
 vi.mock("@0sfs/replay/createReplayApp", () => ({ createReplayApp: appMocks.createReplayApp }));
 vi.mock("./replay/replayHost", () => ({ replayHost: {} }));
 
@@ -61,6 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   appMocks.diagnosticLog.length = 0;
   appMocks.isRecoveryPage.mockReturnValue(false);
+  appMocks.trackPageViewport.mockReturnValue({ refresh: vi.fn(), setCameraPinch: appMocks.setCameraPinch, dispose: vi.fn() });
   document.body.innerHTML = '<div id="root"></div>';
 });
 
@@ -82,7 +84,8 @@ describe("application route", () => {
       identity: expect.objectContaining({ source: expect.any(String) }),
     });
     expect(appMocks.startDiagnostics).not.toHaveBeenCalled();
-    expect(appMocks.guardSimulatorZoom).not.toHaveBeenCalled();
+    expect(appMocks.trackPageViewport).toHaveBeenCalledExactlyOnceWith(window);
+    expect(appMocks.setCameraPinch).not.toHaveBeenCalled();
     expect(appMocks.createFlightSimApp).not.toHaveBeenCalled();
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
     expect(document.getElementById("app-log")).toBeNull();
@@ -95,7 +98,8 @@ describe("application route", () => {
     await import("./main");
     await vi.waitFor(() => expect(appMocks.createFlightSimApp).toHaveBeenCalledOnce());
 
-    expect(appMocks.guardSimulatorZoom).toHaveBeenCalledBefore(appMocks.createFlightSimApp);
+    expect(appMocks.setCameraPinch).toHaveBeenCalledExactlyOnceWith(true);
+    expect(appMocks.setCameraPinch).toHaveBeenCalledBefore(appMocks.createFlightSimApp);
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
     expect(appMocks.createFlightSimApp).toHaveBeenCalledWith(document.getElementById("root"), {
       loadingScreen: expect.objectContaining({ show: expect.any(Function), setPhase: expect.any(Function) }),
@@ -171,7 +175,8 @@ describe("application route", () => {
     window.history.replaceState(null, "", "/replay/");
     await import("./main");
     await vi.waitFor(() => expect(appMocks.createReplayApp).toHaveBeenCalledOnce());
-    expect(appMocks.guardSimulatorZoom).toHaveBeenCalledBefore(appMocks.createReplayApp);
+    expect(appMocks.setCameraPinch).toHaveBeenCalledExactlyOnceWith(true);
+    expect(appMocks.setCameraPinch).toHaveBeenCalledBefore(appMocks.createReplayApp);
   });
 
   it("loads the phone controller at /rc/ without booting either simulator", async () => {
@@ -180,7 +185,7 @@ describe("application route", () => {
     await import("./main");
     await vi.waitFor(() => expect(appMocks.createPhoneControllerApp).toHaveBeenCalledOnce());
 
-    expect(appMocks.guardSimulatorZoom).not.toHaveBeenCalled();
+    expect(appMocks.setCameraPinch).not.toHaveBeenCalled();
     // With the flight HUD's attitude indicator for the pitch/roll pad, loaded only when the pad asks.
     expect(appMocks.createPhoneControllerApp).toHaveBeenCalledWith(document.getElementById("root"), { loadAttitude: expect.any(Function) });
     expect(appMocks.createFlightSimApp).not.toHaveBeenCalled();
@@ -215,15 +220,13 @@ describe("application route", () => {
   it("keeps a useful loading error visible when application initialization rejects", async () => {
     window.history.replaceState(null, "", "/?mode=flight");
     const failure = new Error("Offline");
-    const releaseZoom = vi.fn();
-    appMocks.guardSimulatorZoom.mockReturnValueOnce(releaseZoom);
     appMocks.createFlightSimApp.mockRejectedValueOnce(failure);
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     await import("./main");
 
     await vi.waitFor(() => expect(document.querySelector('#app-log [data-tone="error"]')).not.toBeNull());
-    expect(releaseZoom).toHaveBeenCalledOnce();
+    expect(appMocks.setCameraPinch.mock.calls).toEqual([[true], [false]]);
     expect(document.getElementById("app-log")!.hidden).toBe(false);
     expect(document.querySelector('#app-log [data-tone="error"] .game-log__actions button')!.textContent).toBe("Reload and try again");
     expect(document.querySelector('#app-log .game-log__line[data-tone="error"]')!.textContent).toContain("could not initialize. Open the report for details, then reload to try again.\nError: Offline");
@@ -283,6 +286,7 @@ describe("application route", () => {
 
     await import("./main");
 
+    expect(appMocks.trackPageViewport).not.toHaveBeenCalled();
     expect(appMocks.createFlightSimApp).not.toHaveBeenCalled();
     expect(appMocks.createPhoneControllerApp).not.toHaveBeenCalled();
     expect(appMocks.startDiagnostics).not.toHaveBeenCalled();
