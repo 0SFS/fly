@@ -12,6 +12,8 @@ expectations and asset provenance rules before opening a pull request.
 - npm
 - The 0SFS repositories fly links, checked out beside it
 - Checkouts of [FOSS Earth](https://github.com/foss-earth)'s repositories
+- Checkouts of shared [g-AI](https://github.com/g-AI-org) packages (`tabs-ui`, `ui`, and
+  [versioning](https://github.com/g-AI-org/versioning))
 - A checkout of [gamepad-tools](https://github.com/Felipegalind0/gamepad-tools), built before
   installing fly
 - Optional: a Google Maps Tiles API key with the Map Tiles API enabled
@@ -29,6 +31,7 @@ parent-directory/
 │   ├── aircraft/, rc/, sound/, …   every repository package.json links
 │   └── 0sfs.github.io/      the website: the landing page, and the site build and deploy
 ├── foss-earth/              FOSS Earth's repositories: app/ and the ones its package.json links
+├── g-ai/                    shared g-AI packages: tabs-ui/, ui/, versioning/
 └── Felipegalind0/
     └── gamepad-tools/
 ```
@@ -229,18 +232,21 @@ arrangement, the rules this script enforces and why, and the layout traps alread
 
 ## The FOSS Earth dependency
 
-`package.json` declares local file dependencies for FOSS Earth and the shared UI packages:
+`package.json` declares local file dependencies for FOSS Earth and the shared g-AI packages:
 
 ```json
 "foss-earth": "file:../../foss-earth/app",
 "@foss-earth/renderer": "file:../../foss-earth/renderer",
-"@g-ai/3d-ui": "file:../../g-ai/3d-ui",
-"@g-ai/ui": "file:../../g-ai/ui"
+"@g-ai/tabs-ui": "file:../../g-ai/tabs-ui",
+"@g-ai/ui": "file:../../g-ai/ui",
+"@g-ai/versioning": "file:../../g-ai/versioning"
 ```
 
 The lockfile links these dependencies to their checkouts. FOSS Earth provides the Babylon.js globe
-renderer, Google/raster map selection, and application bar. `@g-ai/3d-ui` provides windowing and
-diagnostics, and `@g-ai/ui` provides shared settings controls. 0SFS owns the flight physics,
+renderer, Google/raster map selection, and application bar. `@g-ai/tabs-ui` provides windowing and
+diagnostics, `@g-ai/ui` provides shared settings controls, and
+[`@g-ai/versioning`](https://github.com/g-AI-org/versioning) provides the shared Git-based
+versioning standard and checkout identity helpers. 0SFS owns the flight physics,
 aircraft rendering, controls, and instruments.
 
 See [FOSS Earth relationship](foss-earth-relationship.md) for architectural background.
