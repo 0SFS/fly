@@ -161,5 +161,6 @@ independent implementation specifications.
 
 - [Code of conduct](https://github.com/0SFS/.github/blob/main/CODE_OF_CONDUCT.md)
 - [Contributing](https://github.com/0SFS/.github/blob/main/CONTRIBUTING.md)
-- [License](LICENSE)
+- [License](LICENSE) ([g-licence v1.0](https://github.com/g-AI-org/g-licence/tree/b0079c45ae99c91404f7150a8da6b69bc40abb4b) — free ≤ US$1,000/month with share-alike & network source sharing; [Commercial License](COMMERCIAL_LICENSE.md) required above US$1,000/month or for closed-source use)
+- [Notice](NOTICE)
 - [Security](https://github.com/0SFS/.github/blob/main/SECURITY.md)

@@ -1,5 +1,16 @@
-0SFS source code is licensed under GNU Affero General Public License version 3.0 only; see LICENSE.
+g-licence Version 1.0
 
-The project may also offer separately negotiated commercial terms to copyright holders' customers; see COMMERCIAL_LICENSE.md. Those terms do not modify the AGPL grant.
+0SFS original source code is licensed under g-licence Version 1.0 (see LICENSE),
+a source-available copyleft license.
 
-Third-party packages, JSBSim WASM and simulation data, aircraft/reference assets, trademarks, and online services have their own notices and terms. See THIRD_PARTY_LICENSES.md and ASSET_LICENSES.md.
+Free use (with share-alike and network source-sharing obligations) is permitted
+ONLY for non-commercial use and commercial use earning US$1,000 per month or
+less (US$12,000 per rolling 12 months).
+
+A separate written Commercial License is REQUIRED for commercial use exceeding
+US$1,000 per month, or for any proprietary/closed-source use at any revenue
+level. See COMMERCIAL_LICENSE.md.
+
+Third-party packages, JSBSim WASM and simulation data, aircraft/reference
+assets, trademarks, and online services have their own notices and terms. See
+THIRD_PARTY_LICENSES.md and ASSET_LICENSES.md.

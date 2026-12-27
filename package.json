@@ -2,7 +2,7 @@
   "name": "@0sfs/fly",
   "private": true,
   "version": "0.0.0",
-  "license": "AGPL-3.0-only",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "description": "0SFS, the open-source flight simulator: the flight app, composed from the 0sfs aircraft, engine and feature repositories over FOSS Earth.",
   "repository": {

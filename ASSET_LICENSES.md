@@ -6,7 +6,7 @@ Software, documentation, and creative assets are separate works. A future 0SFS c
 
 | Material | Intended license approach |
 | --- | --- |
-| Original 0SFS source code | AGPLv3 after copyright holders and third-party boundaries are confirmed. |
+| Original 0SFS source code | g-licence Version 1.0 (source-available copyleft; free ≤ US$1,000/month, Commercial License required above US$1,000/month or for closed-source use). |
 | Documentation written for 0SFS | CC BY-SA 4.0, except embedded third-party quotations, trademarks, or material with another stated license. |
 | Aircraft models, textures, sounds, and reference packs | Individual license and provenance record per asset. Do not assume the code license applies. |
 | External maps, terrain, airport search, and 3D tiles | Provider terms, required attribution, API policies, and access keys. They are not redistributed as 0SFS assets. |

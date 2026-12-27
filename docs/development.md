@@ -344,7 +344,9 @@ goes to `/fly/`. The website repository adds the landing page and publishes the 
 Pages: see its README and
 [Deploying to GitHub Pages](https://github.com/0SFS/0SFS.github.io/blob/main/docs/deploying.md).
 
-Note the terms in [NOTICE](../NOTICE) before publishing a modified copy: 0SFS is AGPL-3.0-only, so a
-network-accessible deployment must offer its users the corresponding source. Bundled aircraft and
-other assets carry their own terms — see [ASSET_LICENSES.md](../ASSET_LICENSES.md) and
+Note the terms in [NOTICE](../NOTICE) before publishing a modified copy: 0SFS is licensed under
+[g-licence v1.0](../LICENSE), so a network-accessible deployment must offer its users the
+corresponding source, and commercial use exceeding US$1,000/month (or closed-source use) requires a
+separate [Commercial License](../COMMERCIAL_LICENSE.md). Bundled aircraft and other assets carry
+their own terms — see [ASSET_LICENSES.md](../ASSET_LICENSES.md) and
 [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md).
